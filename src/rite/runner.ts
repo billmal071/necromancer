@@ -23,26 +23,83 @@ function resolveBudget(partial?: Partial<RiteBudget>): RiteBudget {
 }
 
 /**
- * Install a specific package version in the sandbox. Never throws.
+ * Strict validation regexes for package name and version.
  *
- * This always runs on the host (npm install to modify package.json) even
- * in sandbox mode — the sandbox executor is used only for the
- * install/build/test verification re-runs afterwards.
+ * Package name: follows npm naming rules — lowercase, no spaces, allows
+ * scoped packages (@scope/name). Rejects any argument that starts with '-'
+ * (would be interpreted as a flag) and any shell metacharacters.
+ *
+ * Version: strict semver (major.minor.patch with optional pre-release and
+ * build metadata). Rejects anything with whitespace or shell metacharacters.
+ */
+const VALID_PACKAGE_NAME =
+  /^(?:@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\/)?[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+
+const VALID_SEMVER =
+  /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9._-]+)?(?:\+[a-zA-Z0-9._-]+)?$/;
+
+/**
+ * Validate a package name and version against strict regexes.
+ * Returns an error string if invalid, or undefined if valid.
+ */
+function validateUpgradeInput(pkg: string, version: string): string | undefined {
+  if (!VALID_PACKAGE_NAME.test(pkg)) {
+    return `Invalid package name: ${JSON.stringify(pkg)}`;
+  }
+  if (!VALID_SEMVER.test(version)) {
+    return `Invalid version: ${JSON.stringify(version)}`;
+  }
+  return undefined;
+}
+
+/**
+ * Install a specific package version.
+ *
+ * Always adds --ignore-scripts to prevent lifecycle script execution.
+ * When an executor is provided (sandbox mode), routes through it so the
+ * install runs inside Docker with registry-only network access and
+ * .npmrc isolation. Never throws.
  */
 async function applyUpgrade(
   sandboxPath: string,
   step: UpgradeStep,
   timeoutMs: number,
+  executor?: Executor,
 ): Promise<{ timedOut: boolean; error?: string }> {
+  // Validate inputs before constructing any argv
+  const validationError = validateUpgradeInput(step.package, step.toVersion);
+  if (validationError !== undefined) {
+    return { timedOut: false, error: validationError };
+  }
+
+  const upgradeArgs = [
+    'install',
+    `${step.package}@${step.toVersion}`,
+    '--save',
+    '--legacy-peer-deps',
+    '--ignore-scripts',
+  ];
+
   try {
-    await execa(
-      'npm',
-      ['install', `${step.package}@${step.toVersion}`, '--save', '--legacy-peer-deps'],
-      { cwd: sandboxPath, timeout: timeoutMs, reject: false },
-    );
+    if (executor !== undefined) {
+      // Route through the sandbox executor — runs inside Docker with the
+      // upgrade phase (bridge network, .npmrc isolation env vars).
+      const result = await executor('npm', upgradeArgs, sandboxPath, timeoutMs);
+      if (result.exitCode !== 0) {
+        const timedOut = result.stderr.toLowerCase().includes('timed out');
+        return { timedOut, error: result.stderr || result.stdout };
+      }
+      return { timedOut: false };
+    }
+
+    // Host path: still run with --ignore-scripts to prevent lifecycle execution.
+    await execa('npm', upgradeArgs, {
+      cwd: sandboxPath,
+      timeout: timeoutMs,
+      reject: false,
+    });
     return { timedOut: false };
   } catch (err: unknown) {
-    // execa throws on timeout
     const msg = String(err);
     const timedOut = msg.includes('timed out') || msg.includes('ETIMEDOUT');
     return { timedOut, error: msg };
@@ -90,8 +147,8 @@ export async function runRite(
   for (const step of plan) {
     const stepStart = Date.now();
 
-    // Apply the upgrade (always on host — modifies package.json/lock files)
-    const { timedOut, error: applyError } = await applyUpgrade(sandboxPath, step, budget.stepTimeoutMs);
+    // Apply the upgrade (always adds --ignore-scripts; routes through executor in sandbox mode)
+    const { timedOut, error: applyError } = await applyUpgrade(sandboxPath, step, budget.stepTimeoutMs, executor);
 
     if (timedOut) {
       const emptyStep = emptyStepResult(`npm install ${step.package}@${step.toVersion}`);

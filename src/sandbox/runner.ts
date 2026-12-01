@@ -24,8 +24,8 @@ import { execa } from 'execa';
 // Public types
 // ---------------------------------------------------------------------------
 
-/** The three lifecycle phases that can be run inside the container. */
-export type SandboxPhase = 'install' | 'build' | 'test';
+/** The lifecycle phases that can be run inside the container. */
+export type SandboxPhase = 'install' | 'build' | 'test' | 'upgrade';
 
 /** Resource and security limits for the container. */
 export interface SandboxLimits {
@@ -49,6 +49,12 @@ export interface SandboxRunOptions {
   phase: SandboxPhase;
   /** Resource and security limits. Merged with defaults. */
   limits?: Partial<SandboxLimits>;
+  /**
+   * Full npm argv to run inside the container for the 'upgrade' phase.
+   * Required when phase === 'upgrade'. Must already include --ignore-scripts.
+   * Example: ['npm', 'install', 'lodash@4.17.21', '--save', '--legacy-peer-deps', '--ignore-scripts']
+   */
+  upgradeArgs?: string[];
 }
 
 /** Result returned by the runner after the container exits. */
@@ -100,11 +106,22 @@ export function buildDockerArgv(options: SandboxRunOptions): string[] {
     throw new Error(`repoPath must not contain '..', got: ${options.repoPath}`);
   }
 
-  // Phase-specific command.
-  const phaseCommand = phaseToCommand(options.phase);
+  if (options.phase === 'upgrade') {
+    if (!options.upgradeArgs || options.upgradeArgs.length === 0) {
+      throw new Error(`upgradeArgs must be provided for phase 'upgrade'`);
+    }
+    // Verify --ignore-scripts is present in the caller-supplied args
+    if (!options.upgradeArgs.includes('--ignore-scripts')) {
+      throw new Error(`upgradeArgs must contain --ignore-scripts`);
+    }
+  }
 
-  // Network: install needs the registry; build and test must be isolated.
-  const networkFlag = options.phase === 'install' ? 'bridge' : 'none';
+  // Phase-specific command.
+  const phaseCommand = phaseToCommand(options.phase, options.upgradeArgs);
+
+  // Network: install and upgrade need the registry; build and test must be isolated.
+  const networkFlag =
+    options.phase === 'install' || options.phase === 'upgrade' ? 'bridge' : 'none';
 
   const argv: string[] = [
     'run',
@@ -132,13 +149,19 @@ export function buildDockerArgv(options: SandboxRunOptions): string[] {
     // ---- Repo mount (read-write, only at /work) ----
     `--volume=${options.repoPath}:/work:rw`,
     '--workdir=/work',
-
-    // ---- Image ----
-    options.image,
-
-    // ---- Phase command ----
-    ...phaseCommand,
   ];
+
+  // ---- npm config isolation (all phases) ----
+  // Ignores user-level and global npm config inside the container. NOTE: this
+  // does NOT stop npm reading a project-level .npmrc at /work/.npmrc, which
+  // can still change the registry; --ignore-scripts, the dropped capabilities
+  // and the network-less build/test phases are the mitigations for that.
+  argv.push('--env=npm_config_userconfig=/dev/null');
+  argv.push('--env=npm_config_globalconfig=/dev/null');
+
+  // ---- Image and command ----
+  argv.push(options.image);
+  argv.push(...phaseCommand);
 
   return argv;
 }
@@ -149,8 +172,9 @@ export function buildDockerArgv(options: SandboxRunOptions): string[] {
  * install: npm ci --ignore-scripts  (network is allowed but scripts are blocked)
  * build:   npm run build
  * test:    npm test -- --ci
+ * upgrade: caller-supplied npm install argv (must include --ignore-scripts)
  */
-function phaseToCommand(phase: SandboxPhase): string[] {
+function phaseToCommand(phase: SandboxPhase, upgradeArgs?: string[]): string[] {
   switch (phase) {
     case 'install':
       return ['npm', 'ci', '--ignore-scripts'];
@@ -158,6 +182,9 @@ function phaseToCommand(phase: SandboxPhase): string[] {
       return ['npm', 'run', 'build'];
     case 'test':
       return ['npm', 'test', '--', '--ci'];
+    case 'upgrade':
+      // upgradeArgs already validated in buildDockerArgv
+      return upgradeArgs!;
   }
 }
 

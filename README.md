@@ -340,3 +340,16 @@ budget cap is never exceeded, and redaction is idempotent.
 - **Demo repos.** Pre-resurrected demo reports can be placed in
   `site/reports/` and served by the web viewer. No demo repos are bundled in
   this repository. [TODO]
+
+- **applyUpgrade modifies the host filesystem even in sandbox mode.** The
+  `npm install <pkg>@<version>` step that writes `package.json` and the
+  lock file must run where those files live — on the host clone. It does
+  run with `--ignore-scripts` and with strict package-name/semver validation,
+  and in sandbox mode it is routed through the sandbox executor so it runs
+  inside Docker with bridge-only network access. User-level and global npm
+  config are ignored (`npm_config_userconfig=/dev/null`,
+  `npm_config_globalconfig=/dev/null`), but a project-level `.npmrc` in the
+  target repo is still read by npm and can change the registry; that is a
+  known limitation.
+  The subsequent install/build/test verification re-runs always use the
+  full sandbox.

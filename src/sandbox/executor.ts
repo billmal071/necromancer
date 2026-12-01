@@ -23,6 +23,8 @@ import type { DockerRunner, SandboxPhase } from './runner.js';
  *
  * Rules:
  *  - Any call with cmd='npm' and first arg='ci'  → install
+ *  - Any call with cmd='npm' or 'pnpm' or 'yarn' and args[0]='install' and
+ *    args include '--save' (i.e. a package-upgrade call) → upgrade
  *  - Any call with cmd='npm' or 'pnpm' or 'yarn' and args include 'install' → install
  *  - Any call with cmd='npm' and args include 'run' and 'build', or cmd='tsc' → build
  *  - Any call with cmd='npm' and args include 'run' and 'test', or args include 'test' → test
@@ -30,6 +32,8 @@ import type { DockerRunner, SandboxPhase } from './runner.js';
  */
 function inferPhase(cmd: string, args: string[]): SandboxPhase {
   if (cmd === 'npm' && args[0] === 'ci') return 'install';
+  // Distinguish package upgrades (npm install <pkg> --save ...) from plain install
+  if (cmd === 'npm' && args[0] === 'install' && args.includes('--save')) return 'upgrade';
   if (
     (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn') &&
     args.includes('install')
@@ -69,7 +73,14 @@ export function makeSandboxExecutor(
     timeout: number,
   ): Promise<StepResult> => {
     const phase = inferPhase(cmd, args);
-    const argv = buildDockerArgv({ repoPath: cwd, image, phase });
+    const argv = buildDockerArgv({
+      repoPath: cwd,
+      image,
+      phase,
+      // For the upgrade phase, pass the actual command tokens so they run inside
+      // the container unchanged (validation already done in applyUpgrade).
+      upgradeArgs: phase === 'upgrade' ? [cmd, ...args] : undefined,
+    });
     const sandboxResult = await runner(argv, timeout);
 
     return {
