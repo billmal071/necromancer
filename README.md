@@ -278,18 +278,12 @@ Multi-stage build using `node:22-slim`:
 Default `CMD` starts the web viewer (`node dist/server.js`). The CLI is
 accessible by overriding the entrypoint.
 
-### Railway (`railway.json`)
+### Render (`render.yaml`)
 
-```json
-{
-  "build": { "builder": "DOCKERFILE", "dockerfilePath": "Dockerfile" },
-  "deploy": {
-    "healthcheckPath": "/health",
-    "restartPolicyType": "ON_FAILURE",
-    "restartPolicyMaxRetries": 3
-  }
-}
-```
+The live viewer is deployed on Render from this repository using the Blueprint in
+`render.yaml`: Docker runtime, the `Dockerfile` above, free plan, health check at
+`/health`. The free plan sleeps when idle, so the first request can be slow.
+`railway.json` is kept as an alternative with the same Dockerfile and health check.
 
 Deploy URL: [TODO]
 
