@@ -1,0 +1,9 @@
+# Render Blueprint: alternative to railway.json. Same Dockerfile, same /health check.
+services:
+  - type: web
+    name: necromancer
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
