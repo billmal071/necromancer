@@ -31,15 +31,18 @@ COPY --from=build /app/dist ./dist
 # Drop to non-root
 USER necromancer
 
-# The CLI writes output to ./out/<slug>/ relative to cwd; expose the port
-# for any future HTTP surface and declare it for documentation purposes.
 ENV PORT=3000
 EXPOSE $PORT
 
-# Lightweight health check – the binary just prints usage and exits 1 if no
-# args are provided, which is enough to prove the Node runtime and dist are
-# intact.
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-  CMD node dist/cli.js --help 2>&1 | grep -q 'Usage:' || exit 1
+# Health check: use a tiny inline Node script to hit /health over HTTP.
+# No curl, no wget, no child_process — just the built-in http module.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+  CMD node -e "\
+const h=require('http');\
+h.get('http://127.0.0.1:'+process.env.PORT+'/health',r=>{\
+  process.exit(r.statusCode===200?0:1);\
+}).on('error',()=>process.exit(1));"
 
-ENTRYPOINT ["node", "dist/cli.js"]
+# Default: run the web server.
+# CLI is still accessible via:  docker run --entrypoint node <image> dist/cli.js <args>
+CMD ["node", "dist/server.js"]

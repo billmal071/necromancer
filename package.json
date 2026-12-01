@@ -16,7 +16,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "lint": "tsc --noEmit",
-    "start": "node dist/cli.js"
+    "start": "node dist/server.js"
   },
   "dependencies": {
     "execa": "^9.5.2",
