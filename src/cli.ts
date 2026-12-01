@@ -6,7 +6,7 @@
  * and writes outputs to ./out/<repo-slug>/.
  *
  * Exit codes:
- *   0 — resurrected (build and tests green)
+ *   0 — resurrected, or already healthy (build and tests green)
  *   1 — partial, still-dead, or error
  */
 import { isValidGithubUrl, runAutopsy } from './autopsy/index.js';
@@ -180,12 +180,12 @@ async function main(): Promise<void> {
   }
 
   // One-line summary
-  const icon = result.verdict === 'resurrected' ? '✅' : result.verdict === 'partial' ? '⚠️' : '❌';
+  const icon = result.verdict === 'resurrected' || result.verdict === 'healthy' ? '✅' : result.verdict === 'partial' ? '⚠️' : '❌';
   process.stdout.write(
     `\n${icon} [${result.verdict}] ${slug} — report at ${result.reportPath}\n`,
   );
 
-  process.exitCode = result.verdict === 'resurrected' ? 0 : 1;
+  process.exitCode = result.verdict === 'resurrected' || result.verdict === 'healthy' ? 0 : 1;
 }
 
 main().catch((err: unknown) => {

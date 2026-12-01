@@ -120,10 +120,15 @@ describe('buildDockerArgv', () => {
   });
 
   describe('phase commands', () => {
-    it('install → npm ci --ignore-scripts', () => {
+    it('install → npm ci with a lockfile, npm install without one, scripts always disabled', () => {
       const argv = buildDockerArgv(makeOptions({ phase: 'install' }));
       const imgIdx = argv.indexOf('node:22-slim');
-      expect(argv.slice(imgIdx + 1)).toEqual(['npm', 'ci', '--ignore-scripts']);
+      const cmd = argv.slice(imgIdx + 1);
+      expect(cmd.slice(0, 2)).toEqual(['sh', '-c']);
+      expect(cmd).toHaveLength(3);
+      expect(cmd[2]).toContain('npm ci --ignore-scripts');
+      expect(cmd[2]).toContain('npm install --ignore-scripts');
+      expect(cmd[2]).not.toMatch(/npm (ci|install)(?![^;]*--ignore-scripts)/);
     });
 
     it('build → npm run build', () => {
@@ -132,10 +137,11 @@ describe('buildDockerArgv', () => {
       expect(argv.slice(imgIdx + 1)).toEqual(['npm', 'run', 'build']);
     });
 
-    it('test → npm test -- --ci', () => {
+    it('test → plain npm test, with CI=true in the environment and no Jest-only flag', () => {
       const argv = buildDockerArgv(makeOptions({ phase: 'test' }));
       const imgIdx = argv.indexOf('node:22-slim');
-      expect(argv.slice(imgIdx + 1)).toEqual(['npm', 'test', '--', '--ci']);
+      expect(argv.slice(imgIdx + 1)).toEqual(['npm', 'test']);
+      expect(argv).toContain('--env=CI=true');
     });
   });
 

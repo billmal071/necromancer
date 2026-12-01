@@ -63,6 +63,12 @@ describe('deriveVerdict', () => {
     expect(deriveVerdict(rite)).toBe('resurrected');
   });
 
+  it('returns healthy, not still-dead, when nothing needed repair and the build is green', () => {
+    const rite = makeRiteResult({ status: 'nothing-to-do', finalBuildStatus: 'green' });
+    expect(deriveVerdict(rite)).toBe('healthy');
+    expect(buildReport(makeAutopsy(), rite)).toContain('Already healthy');
+  });
+
   it('returns still-dead when status=nothing-to-do and finalBuildStatus=install-failed', () => {
     const rite = makeRiteResult({ status: 'nothing-to-do', finalBuildStatus: 'install-failed' });
     expect(deriveVerdict(rite)).toBe('still-dead');

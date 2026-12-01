@@ -48,8 +48,9 @@ Licence: Apache-2.0.
    - `patch.diff` — `git diff HEAD` of the sandbox after the rite
    - `pr-body.md` — PR description suitable for pasting into a pull request
 
-5. **Verdict**: one of three values defined in `src/report/types.ts`:
+5. **Verdict**: one of four values defined in `src/report/types.ts`:
    - `resurrected` — rite reached green (build and tests both exit 0)
+   - `healthy` — nothing needed repair and the build is green (the repo was never dead)
    - `partial` — some steps succeeded but the build did not go fully green
    - `still-dead` — no progress, unsupported stack, or error
 
@@ -95,7 +96,7 @@ necromancer <github-url> [--budget N] [--sandbox] [--sandbox-image IMAGE]
 
 Output is written to `./out/<owner>--<repo>/`.
 
-Exit codes: `0` when the verdict is `resurrected`; `1` for `partial`,
+Exit codes: `0` when the verdict is `resurrected` or `healthy`; `1` for `partial`,
 `still-dead`, or any error.
 
 When `--sandbox` is set and Docker is not available (daemon not running,
@@ -341,8 +342,8 @@ budget cap is never exceeded, and redaction is idempotent.
   run with `--ignore-scripts` and with strict package-name/semver validation,
   and in sandbox mode it is routed through the sandbox executor so it runs
   inside Docker with bridge-only network access. User-level and global npm
-  config are ignored (`npm_config_userconfig=/dev/null`,
-  `npm_config_globalconfig=/dev/null`), but a project-level `.npmrc` in the
+  config are ignored (`npm_config_userconfig=/nonexistent/user.npmrc`,
+  `npm_config_globalconfig=/nonexistent/global.npmrc`), but a project-level `.npmrc` in the
   target repo is still read by npm and can change the registry; that is a
   known limitation.
   The subsequent install/build/test verification re-runs always use the

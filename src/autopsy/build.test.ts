@@ -1,11 +1,31 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runBuild } from './build.ts';
 
 vi.mock('execa');
 
 describe('runBuild', () => {
+  let tsRepo = '';
+  let jsRepo = '';
   beforeEach(() => {
     vi.resetAllMocks();
+    tsRepo = mkdtempSync(join(tmpdir(), 'nec-build-ts-'));
+    writeFileSync(join(tsRepo, 'tsconfig.json'), '{}');
+    jsRepo = mkdtempSync(join(tmpdir(), 'nec-build-js-'));
+  });
+  afterEach(() => {
+    rmSync(tsRepo, { recursive: true, force: true });
+    rmSync(jsRepo, { recursive: true, force: true });
+  });
+
+  it('reports a labelled skip, not a failure, for plain JS with no build script and no tsconfig', async () => {
+    const { execa } = await import('execa');
+    const result = await runBuild(jsRepo, undefined);
+    expect(result.exitCode).toBe(0);
+    expect(result.command).toMatch(/^skipped: no build script/);
+    expect(vi.mocked(execa)).not.toHaveBeenCalled();
   });
 
   it('runs npm run build when a build script exists', async () => {
@@ -37,7 +57,7 @@ describe('runBuild', () => {
       stderr: '',
     } as never);
 
-    const result = await runBuild('/sandbox', undefined);
+    const result = await runBuild(tsRepo, undefined);
     expect(result.command).toBe('tsc --noEmit');
     expect(mockExeca).toHaveBeenCalledWith(
       'tsc',
@@ -56,7 +76,7 @@ describe('runBuild', () => {
       stderr: '',
     } as never);
 
-    const result = await runBuild('/sandbox', '');
+    const result = await runBuild(tsRepo, '');
     expect(result.command).toBe('tsc --noEmit');
   });
 });

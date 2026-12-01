@@ -238,8 +238,8 @@ describe('sandbox mode: host execa never called for upgrade', () => {
       upgradeArgs,
     });
 
-    expect(argv).toContain('--env=npm_config_userconfig=/dev/null');
-    expect(argv).toContain('--env=npm_config_globalconfig=/dev/null');
+    expect(argv).toContain('--env=npm_config_userconfig=/nonexistent/user.npmrc');
+    expect(argv).toContain('--env=npm_config_globalconfig=/nonexistent/global.npmrc');
   });
 
   it('the sandbox docker argv for an upgrade uses --network=bridge (registry access)', async () => {
@@ -279,8 +279,8 @@ describe('sandbox mode: host execa never called for upgrade', () => {
     expect(argv).toContain('--read-only');
     expect(argv).toContain('--user=1001:1001');
     // .npmrc isolation
-    expect(argv).toContain('--env=npm_config_userconfig=/dev/null');
-    expect(argv).toContain('--env=npm_config_globalconfig=/dev/null');
+    expect(argv).toContain('--env=npm_config_userconfig=/nonexistent/user.npmrc');
+    expect(argv).toContain('--env=npm_config_globalconfig=/nonexistent/global.npmrc');
     // The actual npm command is passed inside the container
     expect(argv).toContain('lodash@4.17.21');
     expect(argv).toContain('--ignore-scripts');
@@ -463,8 +463,8 @@ describe('property-based: upgrade docker argv security invariants', () => {
           phase: 'upgrade',
           upgradeArgs,
         });
-        expect(argv).toContain('--env=npm_config_userconfig=/dev/null');
-        expect(argv).toContain('--env=npm_config_globalconfig=/dev/null');
+        expect(argv).toContain('--env=npm_config_userconfig=/nonexistent/user.npmrc');
+        expect(argv).toContain('--env=npm_config_globalconfig=/nonexistent/global.npmrc');
       }),
     );
   });

@@ -156,8 +156,13 @@ export function buildDockerArgv(options: SandboxRunOptions): string[] {
   // does NOT stop npm reading a project-level .npmrc at /work/.npmrc, which
   // can still change the registry; --ignore-scripts, the dropped capabilities
   // and the network-less build/test phases are the mitigations for that.
-  argv.push('--env=npm_config_userconfig=/dev/null');
-  argv.push('--env=npm_config_globalconfig=/dev/null');
+  argv.push('--env=npm_config_userconfig=/nonexistent/user.npmrc');
+  argv.push('--env=npm_config_globalconfig=/nonexistent/global.npmrc');
+  // The root filesystem is read-only and the user is non-root, so npm needs a writable home and
+  // cache. /tmp is a size-limited tmpfs that disappears with the container.
+  argv.push('--env=CI=true');
+  argv.push('--env=HOME=/tmp');
+  argv.push('--env=npm_config_cache=/tmp/.npm');
 
   // ---- Image and command ----
   argv.push(options.image);
@@ -169,19 +174,26 @@ export function buildDockerArgv(options: SandboxRunOptions): string[] {
 /**
  * Map a SandboxPhase to the shell command tokens that run inside the container.
  *
- * install: npm ci --ignore-scripts  (network is allowed but scripts are blocked)
+ * install: npm ci --ignore-scripts when a lockfile exists, else npm install --ignore-scripts
+ *          (network is allowed but scripts are blocked)
  * build:   npm run build
- * test:    npm test -- --ci
+ * test:    npm test (CI=true is set in the container environment)
  * upgrade: caller-supplied npm install argv (must include --ignore-scripts)
  */
 function phaseToCommand(phase: SandboxPhase, upgradeArgs?: string[]): string[] {
   switch (phase) {
     case 'install':
-      return ['npm', 'ci', '--ignore-scripts'];
+      // Old repos often have no lockfile, and `npm ci` refuses to run without one. The script is a
+      // fixed string with no interpolated input; scripts stay disabled on both paths.
+      return [
+        'sh',
+        '-c',
+        'if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts --no-audit --no-fund; fi',
+      ];
     case 'build':
       return ['npm', 'run', 'build'];
     case 'test':
-      return ['npm', 'test', '--', '--ci'];
+      return ['npm', 'test'];
     case 'upgrade':
       // upgradeArgs already validated in buildDockerArgv
       return upgradeArgs!;
@@ -207,12 +219,15 @@ export const defaultDockerRunner: DockerRunner = async (
       all: true,
       reject: false,
     });
+    // With reject:false a timed-out or signal-killed run has no exit code. Never turn that into
+    // success: a missing code is a failure, and a timeout is reported as one (124, like timeout(1)).
+    const timedOut = result.timedOut === true;
     return {
-      exitCode: result.exitCode ?? 0,
+      exitCode: timedOut ? 124 : (result.exitCode ?? 1),
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? '',
       durationMs: Date.now() - start,
-      timedOut: false,
+      timedOut,
     };
   } catch (err: unknown) {
     const msg = String(err);

@@ -100,7 +100,7 @@ describe('deriveVerdict — property-based', () => {
   });
 
   it('verdict is always one of the three valid values', () => {
-    const validVerdicts = new Set(['resurrected', 'partial', 'still-dead']);
+    const validVerdicts = new Set(['resurrected', 'healthy', 'partial', 'still-dead']);
     fc.assert(
       fc.property(
         riteStatusArb,

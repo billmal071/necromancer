@@ -5,3 +5,4 @@ dist/
 !.env.example
 work/
 test/fixtures/*/autopsy.json
+out/

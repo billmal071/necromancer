@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 /**
  * src/sandbox/pipeline.sandbox.test.ts
  *
@@ -90,7 +93,13 @@ describe('default path (no sandbox executor — host executor used)', () => {
       seenCmd = cmd;
       return { command: cmd, exitCode: 0, stdout: '', stderr: '', durationMs: 1 };
     };
-    await runBuild('/tmp/repo', undefined, hostExecutor);
+    const dir = mkdtempSync(join(tmpdir(), 'nec-pipe-'));
+    writeFileSync(join(dir, 'tsconfig.json'), '{}');
+    try {
+      await runBuild(dir, undefined, hostExecutor);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
     expect(seenCmd).toBe('tsc');
   });
 });
@@ -289,10 +298,10 @@ describe('phase inference in sandbox executor', () => {
     expect(argv).toContain('--network=none');
   });
 
-  it('npm run test -- --ci → test phase → --network=none', async () => {
+  it('npm run test → test phase → --network=none', async () => {
     const dockerRunner = fakeDockerRunner();
     const executor = makeSandboxExecutor('node:22-slim', dockerRunner);
-    await executor('npm', ['run', 'test', '--', '--ci'], '/tmp/repo', 120_000);
+    await executor('npm', ['run', 'test'], '/tmp/repo', 120_000);
     const [argv] = dockerRunner.mock.calls[0] as [string[], number];
     expect(argv).toContain('--network=none');
   });

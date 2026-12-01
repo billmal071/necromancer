@@ -56,5 +56,6 @@ export async function runTests(
   if (testScript == null || testScript.length === 0) {
     return undefined;
   }
-  return executor('npm', ['run', 'test', '--', '--ci'], sandboxPath, 120_000);
+  // No extra flags: `--ci` is Jest-only and breaks mocha, tape and others. The sandbox sets CI=true.
+  return executor('npm', ['run', 'test'], sandboxPath, 120_000);
 }

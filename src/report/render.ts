@@ -16,6 +16,10 @@ export function deriveVerdict(rite: RiteResult): Verdict {
   if (rite.status === 'green' && rite.finalBuildStatus === 'green') {
     return 'resurrected';
   }
+  // Nothing needed repair and the build is green: the repo was never dead, so do not call it that.
+  if (rite.status === 'nothing-to-do' && rite.finalBuildStatus === 'green') {
+    return 'healthy';
+  }
   if (rite.stepsExecuted.length > 0) {
     const anyGreenBuild = rite.stepsExecuted.some((s) => s.build.exitCode === 0);
     if (anyGreenBuild) return 'partial';
@@ -26,6 +30,7 @@ export function deriveVerdict(rite: RiteResult): Verdict {
 function verdictLine(v: Verdict): string {
   switch (v) {
     case 'resurrected': return '**Resurrected ✅**';
+    case 'healthy':     return '**Already healthy ✅ (nothing needed repair)**';
     case 'partial':     return '**Partial — needs attention ⚠️**';
     case 'still-dead':  return '**Still dead ❌**';
   }

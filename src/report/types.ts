@@ -1,5 +1,5 @@
 /** Verdict classification for the resurrection report. */
-export type Verdict = 'resurrected' | 'partial' | 'still-dead';
+export type Verdict = 'resurrected' | 'healthy' | 'partial' | 'still-dead';
 
 /** Summary returned by writeReport. */
 export interface ReportResult {

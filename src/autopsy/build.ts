@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { execa } from 'execa';
 import type { Executor, StepResult } from './types.js';
 
@@ -38,7 +40,8 @@ const hostExecutor: Executor = async (
 };
 
 /**
- * Run the build step. Falls back to `tsc --noEmit` if no build script. Never throws.
+ * Run the build step. With no build script it runs `tsc --noEmit` when a tsconfig.json exists, and
+ * otherwise reports a labelled skip. Never throws.
  *
  * @param sandboxPath  Absolute path to the cloned repo.
  * @param buildScript  Name of the build script (from package.json scripts), if any.
@@ -51,6 +54,17 @@ export async function runBuild(
 ): Promise<StepResult> {
   if (buildScript != null && buildScript.length > 0) {
     return executor('npm', ['run', 'build'], sandboxPath, 120_000);
+  }
+  // Plain JavaScript with no build script and no TypeScript config has no build step to fail.
+  // Report that as a labelled skip instead of a failure that would mark a healthy library dead.
+  if (!existsSync(join(sandboxPath, 'tsconfig.json'))) {
+    return {
+      command: 'skipped: no build script and no tsconfig.json',
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      durationMs: 0,
+    };
   }
   // Fallback: tsc --noEmit
   return executor('tsc', ['--noEmit'], sandboxPath, 120_000);
