@@ -286,7 +286,7 @@ The live viewer is deployed on Render from this repository using the Blueprint i
 `/health`. The free plan sleeps when idle, so the first request can be slow.
 `railway.json` is kept as an alternative with the same Dockerfile and health check.
 
-Deploy URL: [TODO]
+Live viewer: https://necromancer-nyc7.onrender.com/ (read-only; it serves pre-generated reports and never runs a repository).
 
 ---
 
