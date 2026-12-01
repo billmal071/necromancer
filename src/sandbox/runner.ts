@@ -1,0 +1,220 @@
+/**
+ * src/sandbox/runner.ts
+ *
+ * Builds Docker argv for running a single phase (install | build | test) of an
+ * untrusted target repo inside a locked-down container, then executes it via an
+ * injectable runner port so unit tests can swap in a fake without spawning real
+ * Docker processes.
+ *
+ * Security posture enforced by the argv builder:
+ *  - --network none  (build / test phases; install may reach npm registry)
+ *  - --read-only root filesystem + tmpfs at /tmp
+ *  - --cap-drop ALL
+ *  - --security-opt no-new-privileges
+ *  - Non-root user (--user 1001:1001)
+ *  - --pids-limit
+ *  - --memory and --cpus resource caps
+ *  - Hard wall-clock timeout passed through to the runner
+ *  - Repo mounted read-write only at /work (single controlled bind-mount)
+ */
+
+import { execa } from 'execa';
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+/** The three lifecycle phases that can be run inside the container. */
+export type SandboxPhase = 'install' | 'build' | 'test';
+
+/** Resource and security limits for the container. */
+export interface SandboxLimits {
+  /** Maximum memory the container may use, e.g. "512m". Default "512m". */
+  memory: string;
+  /** CPU quota as a fractional core count. Default 1. */
+  cpus: number;
+  /** Maximum number of PIDs inside the container. Default 256. */
+  pidsLimit: number;
+  /** Hard wall-clock timeout in milliseconds before the runner kills the container. Default 120_000. */
+  timeoutMs: number;
+}
+
+/** Options for a single sandboxed execution. */
+export interface SandboxRunOptions {
+  /** Absolute path to the cloned repo on the host. Must be an absolute path. */
+  repoPath: string;
+  /** Docker image to use, e.g. "node:22-slim". */
+  image: string;
+  /** Phase to run. Determines the command and whether --network none applies. */
+  phase: SandboxPhase;
+  /** Resource and security limits. Merged with defaults. */
+  limits?: Partial<SandboxLimits>;
+}
+
+/** Result returned by the runner after the container exits. */
+export interface SandboxRunResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  timedOut: boolean;
+}
+
+/**
+ * Injectable runner port.
+ *
+ * The default implementation calls `docker run` via execa.
+ * Tests inject a fake that records the argv and returns synthetic results.
+ */
+export type DockerRunner = (argv: string[], timeoutMs: number) => Promise<SandboxRunResult>;
+
+// ---------------------------------------------------------------------------
+// Defaults
+// ---------------------------------------------------------------------------
+
+const DEFAULT_LIMITS: SandboxLimits = {
+  memory: '512m',
+  cpus: 1,
+  pidsLimit: 256,
+  timeoutMs: 120_000,
+};
+
+// ---------------------------------------------------------------------------
+// Argv builder (pure function – the testable core)
+// ---------------------------------------------------------------------------
+
+/**
+ * Build the full `docker run` argv for the given phase and options.
+ *
+ * This function is pure: it never touches the filesystem or spawns processes.
+ * It is exported so property-based tests can exercise it directly.
+ */
+export function buildDockerArgv(options: SandboxRunOptions): string[] {
+  const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits };
+
+  // Validate repoPath is absolute and does not contain suspicious sequences.
+  if (!options.repoPath.startsWith('/')) {
+    throw new Error(`repoPath must be absolute, got: ${options.repoPath}`);
+  }
+  if (options.repoPath.includes('..')) {
+    throw new Error(`repoPath must not contain '..', got: ${options.repoPath}`);
+  }
+
+  // Phase-specific command.
+  const phaseCommand = phaseToCommand(options.phase);
+
+  // Network: install needs the registry; build and test must be isolated.
+  const networkFlag = options.phase === 'install' ? 'bridge' : 'none';
+
+  const argv: string[] = [
+    'run',
+    '--rm',
+
+    // ---- Network ----
+    `--network=${networkFlag}`,
+
+    // ---- Filesystem security ----
+    '--read-only',
+    '--tmpfs=/tmp:rw,noexec,nosuid,size=256m',
+
+    // ---- Capability / privilege hardening ----
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges',
+
+    // ---- Non-root user ----
+    '--user=1001:1001',
+
+    // ---- Resource limits ----
+    `--pids-limit=${limits.pidsLimit}`,
+    `--memory=${limits.memory}`,
+    `--cpus=${limits.cpus}`,
+
+    // ---- Repo mount (read-write, only at /work) ----
+    `--volume=${options.repoPath}:/work:rw`,
+    '--workdir=/work',
+
+    // ---- Image ----
+    options.image,
+
+    // ---- Phase command ----
+    ...phaseCommand,
+  ];
+
+  return argv;
+}
+
+/**
+ * Map a SandboxPhase to the shell command tokens that run inside the container.
+ *
+ * install: npm ci --ignore-scripts  (network is allowed but scripts are blocked)
+ * build:   npm run build
+ * test:    npm test -- --ci
+ */
+function phaseToCommand(phase: SandboxPhase): string[] {
+  switch (phase) {
+    case 'install':
+      return ['npm', 'ci', '--ignore-scripts'];
+    case 'build':
+      return ['npm', 'run', 'build'];
+    case 'test':
+      return ['npm', 'test', '--', '--ci'];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Default runner (real Docker via execa)
+// ---------------------------------------------------------------------------
+
+/**
+ * Default DockerRunner implementation using execa.
+ * Exported so callers can reference the type, but tests should inject their own.
+ */
+export const defaultDockerRunner: DockerRunner = async (
+  argv: string[],
+  timeoutMs: number,
+): Promise<SandboxRunResult> => {
+  const start = Date.now();
+  try {
+    const result = await execa('docker', argv, {
+      timeout: timeoutMs,
+      all: true,
+      reject: false,
+    });
+    return {
+      exitCode: result.exitCode ?? 0,
+      stdout: result.stdout ?? '',
+      stderr: result.stderr ?? '',
+      durationMs: Date.now() - start,
+      timedOut: false,
+    };
+  } catch (err: unknown) {
+    const msg = String(err);
+    const timedOut = msg.includes('timed out') || msg.includes('ETIMEDOUT');
+    return {
+      exitCode: 1,
+      stdout: '',
+      stderr: msg,
+      durationMs: Date.now() - start,
+      timedOut,
+    };
+  }
+};
+
+// ---------------------------------------------------------------------------
+// High-level entry point
+// ---------------------------------------------------------------------------
+
+/**
+ * Run a single phase of the target repo inside a Docker sandbox.
+ *
+ * @param options  What to run and where.
+ * @param runner   Injectable runner; defaults to real Docker via execa.
+ */
+export async function runInSandbox(
+  options: SandboxRunOptions,
+  runner: DockerRunner = defaultDockerRunner,
+): Promise<SandboxRunResult> {
+  const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits };
+  const argv = buildDockerArgv(options);
+  return runner(argv, limits.timeoutMs);
+}
