@@ -11,11 +11,12 @@
     "necromancer": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "start": "node dist/cli.js"
   },
   "dependencies": {
     "execa": "^9.5.2",

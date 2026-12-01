@@ -1,0 +1,20 @@
+node_modules
+.git
+dist
+out
+
+# Environment files
+.env
+.env.*
+.env.local
+.env.*.local
+
+# Test output / coverage
+coverage
+*.lcov
+
+# Editor and OS noise
+.DS_Store
+*.swp
+.vscode
+.idea
