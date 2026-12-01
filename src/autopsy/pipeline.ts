@@ -6,7 +6,7 @@ import { runTests } from './test-runner.js';
 import { auditDependencies } from './audit.js';
 import { fetchCommitMeta } from './commit-meta.js';
 import { assembleReport } from './assemble.js';
-import type { AutopsyReport, StepResult } from './types.js';
+import type { AutopsyReport, Executor, StepResult } from './types.js';
 
 const EMPTY_STEP: StepResult = {
   command: '',
@@ -17,12 +17,30 @@ const EMPTY_STEP: StepResult = {
 };
 
 /**
+ * Options for the autopsy pipeline.
+ */
+export interface AutopsyOptions {
+  /**
+   * Optional executor to use for install, build, and test steps.
+   * When omitted, each step runs directly on the host via execa.
+   * Provide a sandbox executor (from makeSandboxExecutor) to route
+   * all executions through Docker.
+   */
+  executor?: Executor;
+}
+
+/**
  * Run a full autopsy on a GitHub repository.
  *
  * The pipeline always completes; no step throws.
  * Returns an AutopsyReport with status set based on first failing step.
+ *
+ * @param url      Public GitHub HTTPS URL.
+ * @param options  Optional pipeline options (e.g. sandbox executor).
  */
-export async function runAutopsy(url: string): Promise<AutopsyReport> {
+export async function runAutopsy(url: string, options?: AutopsyOptions): Promise<AutopsyReport> {
+  const executor = options?.executor;
+
   // 1. Clone
   const cloneResult = await cloneRepo(url);
 
@@ -67,14 +85,14 @@ export async function runAutopsy(url: string): Promise<AutopsyReport> {
     );
   }
 
-  // 3. Run install
-  const install = await runInstall(sandboxPath, stack.packageManager);
+  // 3. Run install (executor is threaded through; undefined → host)
+  const install = await runInstall(sandboxPath, stack.packageManager, executor);
 
   // 4. Run build (best-effort even if install failed)
-  const build = await runBuild(sandboxPath, stack.buildScript);
+  const build = await runBuild(sandboxPath, stack.buildScript, executor);
 
   // 5. Run tests (best-effort)
-  const test = await runTests(sandboxPath, stack.testScript);
+  const test = await runTests(sandboxPath, stack.testScript, executor);
 
   // 6. Audit dependencies (best-effort)
   const dependencyIssues = await auditDependencies(sandboxPath);

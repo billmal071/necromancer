@@ -82,22 +82,38 @@ This registers the `necromancer` binary (declared in `package.json` under
 ### CLI
 
 ```
-necromancer <github-url> [--budget N]
+necromancer <github-url> [--budget N] [--sandbox] [--sandbox-image IMAGE]
 ```
 
 - `github-url` — HTTPS URL of a public GitHub repository
   (`https://github.com/<owner>/<repo>`)
 - `--budget N` — maximum upgrade steps the rite may take (default: 10)
+- `--sandbox` — run install, build, and test inside a locked-down Docker
+  container instead of directly on the host (requires Docker)
+- `--sandbox-image IMAGE` — Docker image to use with `--sandbox`
+  (default: `node:22-slim`)
 
 Output is written to `./out/<owner>--<repo>/`.
 
 Exit codes: `0` when the verdict is `resurrected`; `1` for `partial`,
 `still-dead`, or any error.
 
-Example:
+When `--sandbox` is set and Docker is not available (daemon not running,
+`docker` not on `PATH`, or permission denied), the CLI prints an error and
+exits with code 1 without touching the target repository. It never silently
+falls back to running on the host.
+
+Examples:
 
 ```
+# Default: runs on the host
 necromancer https://github.com/example/abandoned-app --budget 5
+
+# Sandboxed: install/build/test run inside Docker
+necromancer https://github.com/example/abandoned-app --sandbox
+
+# Sandboxed with a custom image
+necromancer https://github.com/example/abandoned-app --sandbox --sandbox-image node:20-alpine
 ```
 
 ### Docker run
@@ -126,8 +142,9 @@ CLI (src/cli.ts)
        render report.md + collect patch.diff + render pr-body.md
 ```
 
-Each step calls `execa` directly on the host. The pipeline does not use the
-Docker sandbox runner (see Limitations).
+Each step calls `execa` on the host by default. When `--sandbox` is passed,
+install, build, and test steps are routed through Docker via the sandbox
+executor (see Docker sandbox runner below).
 
 ---
 
@@ -160,9 +177,9 @@ in place today.
 
 ### Docker sandbox runner (`src/sandbox/runner.ts`)
 
-A fully implemented and tested module (`src/sandbox/runner.ts`) builds Docker
-`argv` for running install, build, and test phases of an untrusted repo inside
-a locked-down container with:
+When `--sandbox` is passed, install, build, and test phases of the untrusted
+repo run inside a locked-down container built from the argv produced by
+`src/sandbox/runner.ts`:
 
 - `--network=none` for build and test phases (install uses `bridge` to reach
   the npm registry)
@@ -176,9 +193,14 @@ a locked-down container with:
 - Repo mounted read-write only at `/work`
 - Install command is `npm ci --ignore-scripts`
 
-The module is tested in `src/sandbox/runner.test.ts`. **It is not yet wired
-into the autopsy or rite pipeline**; the pipeline calls `execa` directly on
-the host (see Limitations).
+The Docker argv builder is tested in `src/sandbox/runner.test.ts`.
+The pipeline wiring (Executor injection) is tested in
+`src/sandbox/pipeline.sandbox.test.ts`.
+
+The `applyUpgrade` step in the rite runner (`npm install <pkg>@<version>`) always
+runs on the host even in sandbox mode, because it needs to modify
+`package.json` and the lock file on the host filesystem before the sandboxed
+install re-run reads them.
 
 ### Web viewer (`src/server.ts`)
 
@@ -290,6 +312,7 @@ Test files:
 | Rite | `src/rite/runner.test.ts`, `src/rite/planner.test.ts`, `src/rite/planner.property.test.ts` |
 | Report | `src/report/render.test.ts`, `src/report/verdict.property.test.ts` |
 | Sandbox runner | `src/sandbox/runner.test.ts` |
+| Sandbox wiring | `src/sandbox/pipeline.sandbox.test.ts` |
 | Web server | `src/server.test.ts` |
 | Integration | `test/integration.test.ts` |
 
@@ -300,13 +323,6 @@ budget cap is never exceeded, and redaction is idempotent.
 ---
 
 ## Limitations
-
-- **Docker sandbox not wired in.** The sandbox runner in
-  `src/sandbox/runner.ts` is a fully implemented module with its own tests, but
-  the autopsy and rite pipeline currently call `execa` directly on the host.
-  Running Necromancer therefore executes the target repo's install and build
-  commands in your local environment. The Docker isolation layer needs to be
-  wired in before running against untrusted repositories is safe.
 
 - **Node.js only.** Stack detection returns `unsupported` for anything that
   lacks a `package.json`.

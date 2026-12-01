@@ -6,7 +6,7 @@ import { runBuild } from '../autopsy/build.js';
 import { runTests } from '../autopsy/test-runner.js';
 import { detectStack } from '../autopsy/detect-stack.js';
 import { planUpgrades, DEFAULT_BUDGET } from './planner.js';
-import type { AutopsyReport } from '../autopsy/types.js';
+import type { AutopsyReport, Executor } from '../autopsy/types.js';
 import type {
   RiteOptions,
   RiteResult,
@@ -22,7 +22,13 @@ function resolveBudget(partial?: Partial<RiteBudget>): RiteBudget {
   };
 }
 
-/** Install a specific package version in the sandbox. Never throws. */
+/**
+ * Install a specific package version in the sandbox. Never throws.
+ *
+ * This always runs on the host (npm install to modify package.json) even
+ * in sandbox mode — the sandbox executor is used only for the
+ * install/build/test verification re-runs afterwards.
+ */
 async function applyUpgrade(
   sandboxPath: string,
   step: UpgradeStep,
@@ -46,6 +52,9 @@ async function applyUpgrade(
 /**
  * Execute the rite: plan upgrades, apply them one at a time, re-run build, stop when green.
  * Never throws; always returns a RiteResult.
+ *
+ * @param report   The autopsy report from the pipeline.
+ * @param options  Optional rite options including budget, locked packages, and executor.
  */
 export async function runRite(
   report: AutopsyReport,
@@ -54,6 +63,7 @@ export async function runRite(
   const start = Date.now();
   const budget = resolveBudget(options?.budget);
   const lockedPackages = options?.lockedPackages ?? new Set<string>();
+  const executor: Executor | undefined = options?.executor;
   const sandboxPath = report.sandboxPath;
 
   if (report.status === 'unsupported') {
@@ -80,7 +90,7 @@ export async function runRite(
   for (const step of plan) {
     const stepStart = Date.now();
 
-    // Apply the upgrade
+    // Apply the upgrade (always on host — modifies package.json/lock files)
     const { timedOut, error: applyError } = await applyUpgrade(sandboxPath, step, budget.stepTimeoutMs);
 
     if (timedOut) {
@@ -95,10 +105,10 @@ export async function runRite(
       continue;
     }
 
-    // Re-run install + build + test
-    const install = await runInstall(sandboxPath, stack.packageManager);
-    const build = await runBuild(sandboxPath, stack.buildScript);
-    const test = await runTests(sandboxPath, stack.testScript);
+    // Re-run install + build + test, routing through executor if provided
+    const install = await runInstall(sandboxPath, stack.packageManager, executor);
+    const build = await runBuild(sandboxPath, stack.buildScript, executor);
+    const test = await runTests(sandboxPath, stack.testScript, executor);
 
     const outcome: StepOutcome = {
       step,

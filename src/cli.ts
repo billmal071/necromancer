@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * necromancer <github-url> [--budget N]
+ * necromancer <github-url> [--budget N] [--sandbox] [--sandbox-image IMAGE]
  *
  * Runs the full pipeline (autopsy → rite → report) for a GitHub repository
  * and writes outputs to ./out/<repo-slug>/.
@@ -12,10 +12,20 @@
 import { isValidGithubUrl, runAutopsy } from './autopsy/index.js';
 import { runRite } from './rite/index.js';
 import { writeReport } from './report/index.js';
+import { checkDockerAvailable, makeSandboxExecutor } from './sandbox/index.js';
 import { join, resolve } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 
-function parseArgs(argv: string[]): { url: string; budget: number } | null {
+const DEFAULT_SANDBOX_IMAGE = 'node:22-slim';
+
+interface ParsedArgs {
+  url: string;
+  budget: number;
+  sandbox: boolean;
+  sandboxImage: string;
+}
+
+function parseArgs(argv: string[]): ParsedArgs | null {
   // argv[0] = node, argv[1] = script path
   const args = argv.slice(2);
 
@@ -25,6 +35,8 @@ function parseArgs(argv: string[]): { url: string; budget: number } | null {
 
   let url = '';
   let budget = 10;
+  let sandbox = false;
+  let sandboxImage = DEFAULT_SANDBOX_IMAGE;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -35,6 +47,16 @@ function parseArgs(argv: string[]): { url: string; budget: number } | null {
         return null;
       }
       budget = val;
+      i++; // skip next arg
+    } else if (arg === '--sandbox') {
+      sandbox = true;
+    } else if (arg === '--sandbox-image') {
+      const img = args[i + 1];
+      if (!img || img.startsWith('-')) {
+        process.stderr.write(`Error: --sandbox-image requires an image argument\n`);
+        return null;
+      }
+      sandboxImage = img;
       i++; // skip next arg
     } else if (!arg.startsWith('-')) {
       url = arg;
@@ -48,15 +70,17 @@ function parseArgs(argv: string[]): { url: string; budget: number } | null {
     return null;
   }
 
-  return { url, budget };
+  return { url, budget, sandbox, sandboxImage };
 }
 
 function usage(): void {
   process.stderr.write(
-    'Usage: necromancer <github-url> [--budget N]\n' +
+    'Usage: necromancer <github-url> [--budget N] [--sandbox] [--sandbox-image IMAGE]\n' +
     '\n' +
-    '  github-url   HTTPS URL of a public GitHub repository\n' +
-    '  --budget N   Maximum upgrade steps (default: 10)\n' +
+    '  github-url          HTTPS URL of a public GitHub repository\n' +
+    '  --budget N          Maximum upgrade steps (default: 10)\n' +
+    '  --sandbox           Run install, build, and test inside a Docker container\n' +
+    `  --sandbox-image I   Docker image to use (default: ${DEFAULT_SANDBOX_IMAGE})\n` +
     '\n' +
     'Output is written to ./out/<repo-slug>/\n',
   );
@@ -79,7 +103,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const { url, budget } = parsed;
+  const { url, budget, sandbox, sandboxImage } = parsed;
 
   // Validate URL early
   if (!isValidGithubUrl(url)) {
@@ -91,14 +115,36 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Fail closed: if --sandbox is requested but Docker is not available, abort.
+  if (sandbox) {
+    const dockerAvailable = await checkDockerAvailable();
+    if (!dockerAvailable) {
+      process.stderr.write(
+        'Error: --sandbox requires Docker, but Docker is not available on this host.\n' +
+        'Make sure Docker is installed and the daemon is running, then try again.\n',
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   const slug = repoSlug(url);
   const outDir = resolve(join('out', slug));
 
-  process.stdout.write(`\n🔬 Autopsy: ${url}\n`);
+  if (sandbox) {
+    process.stdout.write(`\n🔬 Autopsy: ${url} [sandbox: ${sandboxImage}]\n`);
+  } else {
+    process.stdout.write(`\n🔬 Autopsy: ${url}\n`);
+  }
 
   let autopsy;
   try {
-    autopsy = await runAutopsy(url);
+    // The sandbox executor uses the cwd argument it receives at call time
+    // (the actual cloned repo path) as the Docker bind-mount source, so it
+    // is safe to construct it before the clone step runs.
+    autopsy = await runAutopsy(url, {
+      executor: sandbox ? makeSandboxExecutor(sandboxImage) : undefined,
+    });
   } catch (err) {
     process.stderr.write(`Error during autopsy: ${String(err)}\n`);
     process.exitCode = 1;
@@ -110,7 +156,10 @@ async function main(): Promise<void> {
 
   let rite;
   try {
-    rite = await runRite(autopsy, { budget: { maxSteps: budget } });
+    rite = await runRite(autopsy, {
+      budget: { maxSteps: budget },
+      executor: sandbox ? makeSandboxExecutor(sandboxImage) : undefined,
+    });
   } catch (err) {
     process.stderr.write(`Error during rite: ${String(err)}\n`);
     process.exitCode = 1;

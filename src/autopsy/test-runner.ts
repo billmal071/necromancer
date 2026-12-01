@@ -1,23 +1,21 @@
 import { execa } from 'execa';
-import type { StepResult } from './types.js';
+import type { Executor, StepResult } from './types.js';
 
-/** Run the test step. Returns undefined if no test script. Never throws. */
-export async function runTests(
-  sandboxPath: string,
-  testScript?: string,
-): Promise<StepResult | undefined> {
-  // Skip gracefully if no test script
-  if (testScript == null || testScript.length === 0) {
-    return undefined;
-  }
-
-  const command = 'npm run test';
+/**
+ * Default host executor — calls execa directly.
+ */
+const hostExecutor: Executor = async (
+  cmd: string,
+  args: string[],
+  cwd: string,
+  timeout: number,
+): Promise<StepResult> => {
+  const command = `${cmd} ${args.join(' ')}`;
   const start = Date.now();
-
   try {
-    const result = await execa('npm', ['run', 'test', '--', '--ci'], {
-      cwd: sandboxPath,
-      timeout: 120_000,
+    const result = await execa(cmd, args, {
+      cwd,
+      timeout,
       all: true,
       reject: false,
       env: {
@@ -41,4 +39,22 @@ export async function runTests(
       durationMs: Date.now() - start,
     };
   }
+};
+
+/**
+ * Run the test step. Returns undefined if no test script. Never throws.
+ *
+ * @param sandboxPath  Absolute path to the cloned repo.
+ * @param testScript   Name of the test script (from package.json scripts), if any.
+ * @param executor     Optional injectable executor. Defaults to running on the host.
+ */
+export async function runTests(
+  sandboxPath: string,
+  testScript?: string,
+  executor: Executor = hostExecutor,
+): Promise<StepResult | undefined> {
+  if (testScript == null || testScript.length === 0) {
+    return undefined;
+  }
+  return executor('npm', ['run', 'test', '--', '--ci'], sandboxPath, 120_000);
 }

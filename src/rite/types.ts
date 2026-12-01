@@ -1,4 +1,4 @@
-import type { AutopsyReport, Severity, StepResult } from '../autopsy/types.js';
+import type { AutopsyReport, Executor, Severity, StepResult } from '../autopsy/types.js';
 
 export type { AutopsyReport, Severity, StepResult };
 
@@ -35,6 +35,13 @@ export interface RiteOptions {
   lockedPackages?: Set<string>;
   /** Override budget defaults. */
   budget?: Partial<RiteBudget>;
+  /**
+   * Optional executor for install, build, and test re-run steps.
+   * When omitted the steps run directly on the host.
+   * Provide a sandbox executor (from makeSandboxExecutor) to route
+   * all executions through Docker.
+   */
+  executor?: Executor;
 }
 
 /** Final result returned by runRite. */
