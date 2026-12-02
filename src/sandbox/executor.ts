@@ -18,6 +18,9 @@ import type { Executor, StepResult } from '../autopsy/types.js';
 import { buildDockerArgv, defaultDockerRunner } from './runner.js';
 import type { DockerRunner, SandboxPhase } from './runner.js';
 
+/** Commands the sandbox executor will run. Anything else is refused (fail closed). */
+const SUPPORTED_COMMANDS: ReadonlySet<string> = new Set(['npm', 'tsc']);
+
 /**
  * Derive the SandboxPhase from the command tokens.
  *
@@ -72,6 +75,21 @@ export function makeSandboxExecutor(
     cwd: string,  // actual repo path at call time — used as Docker bind-mount source
     timeout: number,
   ): Promise<StepResult> => {
+    // Fail closed: the sandbox only knows how to run npm (and tsc, which maps to the build
+    // phase). Never run plain npm in place of pnpm or yarn; refuse with a clear error and
+    // do not start a container.
+    if (!SUPPORTED_COMMANDS.has(cmd)) {
+      return {
+        command: [cmd, ...args].join(' '),
+        exitCode: 1,
+        stdout: '',
+        stderr:
+          `Sandbox mode only supports npm repositories; refusing to run "${cmd}". ` +
+          'Run without --sandbox to use the host (which executes repo code on this machine), ' +
+          'or use a repository that installs with npm.',
+        durationMs: 0,
+      };
+    }
     const phase = inferPhase(cmd, args);
     const argv = buildDockerArgv({
       repoPath: cwd,

@@ -274,12 +274,34 @@ describe('phase inference in sandbox executor', () => {
     expect(argv).toContain('--network=bridge');
   });
 
-  it('pnpm install → install phase → --network=bridge', async () => {
+  it('pnpm install → refused (fail closed), no container started', async () => {
     const dockerRunner = fakeDockerRunner();
     const executor = makeSandboxExecutor('node:22-slim', dockerRunner);
-    await executor('pnpm', ['install', '--frozen-lockfile'], '/tmp/repo', 90_000);
-    const [argv] = dockerRunner.mock.calls[0] as [string[], number];
-    expect(argv).toContain('--network=bridge');
+    const result = await executor('pnpm', ['install', '--frozen-lockfile'], '/tmp/repo', 90_000);
+    expect(dockerRunner).not.toHaveBeenCalled();
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain('only supports npm');
+    expect(result.stderr).toContain('"pnpm"');
+  });
+
+  it('yarn install → refused (fail closed), no container started', async () => {
+    const dockerRunner = fakeDockerRunner();
+    const executor = makeSandboxExecutor('node:22-slim', dockerRunner);
+    const result = await executor('yarn', ['install', '--frozen-lockfile'], '/tmp/repo', 90_000);
+    expect(dockerRunner).not.toHaveBeenCalled();
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain('only supports npm');
+    expect(result.stderr).toContain('"yarn"');
+  });
+
+  it('any other command is refused rather than mapped to a phase', async () => {
+    const dockerRunner = fakeDockerRunner();
+    const executor = makeSandboxExecutor('node:22-slim', dockerRunner);
+    for (const cmd of ['bun', 'sh', 'curl', '']) {
+      const result = await executor(cmd, ['anything'], '/tmp/repo', 1000);
+      expect(result.exitCode).not.toBe(0);
+    }
+    expect(dockerRunner).not.toHaveBeenCalled();
   });
 
   it('npm run build → build phase → --network=none', async () => {
@@ -305,4 +327,24 @@ describe('phase inference in sandbox executor', () => {
     const [argv] = dockerRunner.mock.calls[0] as [string[], number];
     expect(argv).toContain('--network=none');
   });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Fail closed for package managers other than npm
+// ---------------------------------------------------------------------------
+
+describe('sandbox install of a non-npm repository', () => {
+  for (const pm of ['pnpm', 'yarn'] as const) {
+    it(`runInstall(${pm}) through the sandbox executor fails with a clear message and starts no container`, async () => {
+      const dockerRunner = fakeDockerRunner();
+      const sandboxExecutor = makeSandboxExecutor('node:22-slim', dockerRunner);
+
+      const result = await runInstall('/tmp/my-repo', pm, sandboxExecutor);
+
+      expect(dockerRunner).not.toHaveBeenCalled();
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain('Sandbox mode only supports npm repositories');
+      expect(result.stderr).toContain(`"${pm}"`);
+    });
+  }
 });

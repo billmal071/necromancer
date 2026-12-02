@@ -1,5 +1,6 @@
 import { execa } from 'execa';
 import type { Executor, PackageManager, StepResult } from './types.js';
+import { resolveExitCode, exitCodeFromError } from './exit-code.js';
 
 function pmInstallCommand(pm: PackageManager): [string, string[]] {
   switch (pm) {
@@ -34,7 +35,7 @@ const hostExecutor: Executor = async (
     });
     return {
       command,
-      exitCode: result.exitCode ?? 0,
+      exitCode: resolveExitCode(result),
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? '',
       durationMs: Date.now() - start,
@@ -42,7 +43,7 @@ const hostExecutor: Executor = async (
   } catch (err) {
     return {
       command,
-      exitCode: 1,
+      exitCode: exitCodeFromError(err),
       stdout: '',
       stderr: String(err),
       durationMs: Date.now() - start,

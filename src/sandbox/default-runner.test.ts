@@ -28,3 +28,35 @@ describe('defaultDockerRunner', () => {
     expect((await defaultDockerRunner(['run'], 1000)).exitCode).toBe(3);
   });
 });
+
+describe('defaultDockerRunner: timeout is exactly 124', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('returns exit 124 when execa resolves with timedOut true and no exit code', async () => {
+    vi.mocked(execa).mockResolvedValueOnce({ timedOut: true, exitCode: undefined, stdout: '', stderr: '' } as never);
+    const result = await defaultDockerRunner(['run'], 1000);
+    expect(result.exitCode).toBe(124);
+    expect(result.timedOut).toBe(true);
+  });
+
+  it('returns exit 124 when execa throws an error flagged timedOut', async () => {
+    vi.mocked(execa).mockRejectedValueOnce(Object.assign(new Error('Command failed'), { timedOut: true }));
+    const result = await defaultDockerRunner(['run'], 1000);
+    expect(result.exitCode).toBe(124);
+    expect(result.timedOut).toBe(true);
+  });
+
+  it('returns exit 124 when execa throws an error whose message says it timed out', async () => {
+    vi.mocked(execa).mockRejectedValueOnce(new Error('Command timed out after 1000 milliseconds'));
+    const result = await defaultDockerRunner(['run'], 1000);
+    expect(result.exitCode).toBe(124);
+    expect(result.timedOut).toBe(true);
+  });
+
+  it('returns exit 1 (not 0, not 124) when execa throws a non-timeout error', async () => {
+    vi.mocked(execa).mockRejectedValueOnce(new Error('spawn docker ENOENT'));
+    const result = await defaultDockerRunner(['run'], 1000);
+    expect(result.exitCode).toBe(1);
+    expect(result.timedOut).toBe(false);
+  });
+});

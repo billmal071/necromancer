@@ -5,6 +5,7 @@ import { runInstall } from '../autopsy/install.js';
 import { runBuild } from '../autopsy/build.js';
 import { runTests } from '../autopsy/test-runner.js';
 import { detectStack } from '../autopsy/detect-stack.js';
+import { resolveExitCode } from '../autopsy/exit-code.js';
 import { planUpgrades, DEFAULT_BUDGET } from './planner.js';
 import type { AutopsyReport, Executor } from '../autopsy/types.js';
 import type {
@@ -37,6 +38,10 @@ const VALID_PACKAGE_NAME =
 
 const VALID_SEMVER =
   /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9._-]+)?(?:\+[a-zA-Z0-9._-]+)?$/;
+
+/** Two different nonexistent files: npm refuses a config where both point at one path. */
+const HOST_NPM_USERCONFIG = '/nonexistent/user.npmrc';
+const HOST_NPM_GLOBALCONFIG = '/nonexistent/global.npmrc';
 
 /**
  * Validate a package name and version against strict regexes.
@@ -93,15 +98,32 @@ async function applyUpgrade(
     }
 
     // Host path: still run with --ignore-scripts to prevent lifecycle execution.
-    await execa('npm', upgradeArgs, {
+    // User-level and global npm config are pointed at two DIFFERENT nonexistent files
+    // (npm rejects the same path for both). A project-level .npmrc is still read.
+    const result = await execa('npm', upgradeArgs, {
       cwd: sandboxPath,
       timeout: timeoutMs,
       reject: false,
+      env: {
+        npm_config_userconfig: HOST_NPM_USERCONFIG,
+        npm_config_globalconfig: HOST_NPM_GLOBALCONFIG,
+      },
     });
+    if (result.timedOut === true) {
+      return { timedOut: true, error: `npm install timed out after ${timeoutMs}ms` };
+    }
+    const exitCode = resolveExitCode(result);
+    if (exitCode !== 0) {
+      const detail = result.stderr || result.stdout || `npm install exited with code ${exitCode}`;
+      return { timedOut: false, error: detail };
+    }
     return { timedOut: false };
   } catch (err: unknown) {
     const msg = String(err);
-    const timedOut = msg.includes('timed out') || msg.includes('ETIMEDOUT');
+    const timedOut =
+      (err as { timedOut?: unknown } | null)?.timedOut === true ||
+      msg.includes('timed out') ||
+      msg.includes('ETIMEDOUT');
     return { timedOut, error: msg };
   }
 }
@@ -157,6 +179,20 @@ export async function runRite(
         install: { ...emptyStep, stderr: applyError ?? 'timed out' },
         build: emptyStepResult(''),
         timedOut: true,
+        durationMs: Date.now() - stepStart,
+      });
+      continue;
+    }
+
+    // The upgrade itself failed (invalid input, non-zero exit): record it and move on.
+    // Never re-run install/build/test as if the upgrade had been applied.
+    if (applyError !== undefined) {
+      const failed = emptyStepResult(`npm install ${step.package}@${step.toVersion}`);
+      executed.push({
+        step,
+        install: { ...failed, stderr: applyError },
+        build: emptyStepResult(''),
+        timedOut: false,
         durationMs: Date.now() - stepStart,
       });
       continue;

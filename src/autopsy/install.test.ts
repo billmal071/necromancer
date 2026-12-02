@@ -74,3 +74,44 @@ describe('runInstall', () => {
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
   });
 });
+
+describe('runInstall: missing exit code and timeout are failures (host path)', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('reports exit 124 when execa says timedOut and gives no exit code', async () => {
+    const { execa } = await import('execa');
+    vi.mocked(execa).mockResolvedValueOnce({
+      timedOut: true,
+      exitCode: undefined,
+      stdout: '',
+      stderr: '',
+    } as never);
+
+    const result = await runInstall('/some/sandbox', 'npm');
+    expect(result.exitCode).toBe(124);
+  });
+
+  it('reports exit 1 when execa gives no exit code and no timeout', async () => {
+    const { execa } = await import('execa');
+    vi.mocked(execa).mockResolvedValueOnce({
+      timedOut: false,
+      exitCode: undefined,
+      signal: 'SIGKILL',
+      stdout: '',
+      stderr: '',
+    } as never);
+
+    const result = await runInstall('/some/sandbox', 'npm');
+    expect(result.exitCode).toBe(1);
+  });
+
+  it('reports exit 124 when execa throws a timeout error', async () => {
+    const { execa } = await import('execa');
+    vi.mocked(execa).mockRejectedValueOnce(Object.assign(new Error('timed out'), { timedOut: true }));
+
+    const result = await runInstall('/some/sandbox', 'npm');
+    expect(result.exitCode).toBe(124);
+  });
+});

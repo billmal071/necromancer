@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import type { Executor, StepResult } from './types.js';
+import { resolveExitCode, exitCodeFromError } from './exit-code.js';
 
 /**
  * Default host executor — calls execa directly.
@@ -23,7 +24,7 @@ const hostExecutor: Executor = async (
     });
     return {
       command,
-      exitCode: result.exitCode ?? 0,
+      exitCode: resolveExitCode(result),
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? '',
       durationMs: Date.now() - start,
@@ -31,7 +32,7 @@ const hostExecutor: Executor = async (
   } catch (err) {
     return {
       command,
-      exitCode: 1,
+      exitCode: exitCodeFromError(err),
       stdout: '',
       stderr: String(err),
       durationMs: Date.now() - start,

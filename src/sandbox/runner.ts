@@ -231,9 +231,12 @@ export const defaultDockerRunner: DockerRunner = async (
     };
   } catch (err: unknown) {
     const msg = String(err);
-    const timedOut = msg.includes('timed out') || msg.includes('ETIMEDOUT');
+    const timedOut =
+      (err as { timedOut?: unknown } | null)?.timedOut === true ||
+      msg.includes('timed out') ||
+      msg.includes('ETIMEDOUT');
     return {
-      exitCode: 1,
+      exitCode: timedOut ? 124 : 1,
       stdout: '',
       stderr: msg,
       durationMs: Date.now() - start,

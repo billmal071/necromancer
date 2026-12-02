@@ -49,3 +49,36 @@ describe('runTests', () => {
     expect(result?.exitCode).not.toBe(0);
   });
 });
+
+describe('runTests: missing exit code and timeout are failures (host path)', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('reports exit 124 when execa says timedOut and gives no exit code', async () => {
+    const { execa } = await import('execa');
+    vi.mocked(execa).mockResolvedValueOnce({
+      timedOut: true,
+      exitCode: undefined,
+      stdout: '',
+      stderr: '',
+    } as never);
+
+    const result = await runTests('/sandbox', 'test');
+    expect(result?.exitCode).toBe(124);
+  });
+
+  it('reports exit 1 when execa gives no exit code and no timeout', async () => {
+    const { execa } = await import('execa');
+    vi.mocked(execa).mockResolvedValueOnce({
+      timedOut: false,
+      exitCode: undefined,
+      signal: 'SIGKILL',
+      stdout: '',
+      stderr: '',
+    } as never);
+
+    const result = await runTests('/sandbox', 'test');
+    expect(result?.exitCode).toBe(1);
+  });
+});
