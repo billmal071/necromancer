@@ -69,7 +69,7 @@ describe('host applyUpgrade: npm config isolation', () => {
 
     const call = execa.mock.calls.find(([cmd, args]) => cmd === 'npm' && Array.isArray(args) && args[0] === 'install');
     expect(call).toBeDefined();
-    const options = call![2] as { env?: Record<string, string> };
+    const options = (call as unknown as unknown[])[2] as { env?: Record<string, string> };
     const user = options.env?.['npm_config_userconfig'];
     const global = options.env?.['npm_config_globalconfig'];
     expect(user).toBe('/nonexistent/user.npmrc');
