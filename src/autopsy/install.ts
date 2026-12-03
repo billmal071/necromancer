@@ -64,5 +64,5 @@ export async function runInstall(
   executor: Executor = hostExecutor,
 ): Promise<StepResult> {
   const [cmd, args] = pmInstallCommand(pm);
-  return executor(cmd, args, sandboxPath, 300_000);
+  return executor(cmd, args, sandboxPath, 600_000);
 }

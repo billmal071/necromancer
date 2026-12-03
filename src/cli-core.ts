@@ -9,20 +9,31 @@
  *   1 — partial, still-dead, bad arguments, invalid URL, Docker missing with --sandbox, or error
  */
 import { isValidGithubUrl, runAutopsy } from './autopsy/index.js';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, resolve as resolvePath } from 'node:path';
 import { runRite } from './rite/index.js';
 import { writeReport } from './report/index.js';
 import { checkDockerAvailable, makeSandboxExecutor } from './sandbox/index.js';
+import { cliModel, runAiRepair, DEFAULT_AI_ATTEMPTS, MAX_AI_ATTEMPTS } from './ai/index.js';
+import type { AiRepairResult, ModelPort } from './ai/index.js';
 import type { Executor } from './autopsy/index.js';
 import { join, resolve } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 
 export const DEFAULT_SANDBOX_IMAGE = 'node:22-slim';
 
+export type AiModelName = 'kiro' | 'claude';
+const AI_BINARY: Record<AiModelName, string> = { kiro: 'kiro-cli', claude: 'claude' };
+
 export interface ParsedArgs {
   url: string;
   budget: number;
   sandbox: boolean;
   sandboxImage: string;
+  keepSandbox: boolean;
+  /** Present only when --ai was passed. The AI stage is off by default. */
+  ai?: { model: AiModelName; attempts: number };
 }
 
 interface Writer {
@@ -36,9 +47,29 @@ export interface CliDeps {
   runAutopsy: typeof runAutopsy;
   runRite: typeof runRite;
   writeReport: typeof writeReport;
+  /** Build the model adapter for --ai. Only called when --ai is set. */
+  makeModel: (model: AiModelName) => ModelPort;
+  runAiRepair: typeof runAiRepair;
   mkdir: (path: string) => Promise<unknown>;
+  /** Delete the cloned working copy once the report is written. */
+  cleanup: (sandboxPath: string) => Promise<void>;
   stdout: Writer;
   stderr: Writer;
+}
+
+/**
+ * Remove a clone made by the autopsy. Guarded: only a directory named necromancer-* that sits
+ * directly in the OS temp dir is ever deleted. Never throws.
+ */
+export async function removeSandboxDir(sandboxPath: string): Promise<void> {
+  try {
+    const target = resolvePath(sandboxPath);
+    if (!basename(target).startsWith('necromancer-')) return;
+    if (dirname(target) !== resolvePath(tmpdir())) return;
+    await rm(target, { recursive: true, force: true });
+  } catch {
+    // best effort
+  }
 }
 
 export const defaultCliDeps: CliDeps = {
@@ -47,7 +78,10 @@ export const defaultCliDeps: CliDeps = {
   runAutopsy,
   runRite,
   writeReport,
+  makeModel: (model) => cliModel(AI_BINARY[model]),
+  runAiRepair,
   mkdir: (path) => mkdir(path, { recursive: true }),
+  cleanup: removeSandboxDir,
   stdout: process.stdout,
   stderr: process.stderr,
 };
@@ -68,10 +102,36 @@ export function parseArgs(argv: string[], stderr: Writer = process.stderr): Pars
   let budget = 10;
   let sandbox = false;
   let sandboxImage = DEFAULT_SANDBOX_IMAGE;
+  let keepSandbox = false;
+  let aiOn = false;
+  let aiModel: AiModelName = 'kiro';
+  let aiAttempts = DEFAULT_AI_ATTEMPTS;
+  let aiModelSet = false;
+  let aiAttemptsSet = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === '--budget' || arg === '-b') {
+    if (arg === '--ai') {
+      aiOn = true;
+    } else if (arg === '--ai-model') {
+      const val = args[i + 1];
+      if (val !== 'kiro' && val !== 'claude') {
+        stderr.write(`Error: --ai-model must be kiro or claude\n`);
+        return null;
+      }
+      aiModel = val;
+      aiModelSet = true;
+      i++;
+    } else if (arg === '--ai-attempts') {
+      const val = Number(args[i + 1]);
+      if (!Number.isInteger(val) || val < 1 || val > MAX_AI_ATTEMPTS) {
+        stderr.write(`Error: --ai-attempts must be an integer from 1 to ${MAX_AI_ATTEMPTS}\n`);
+        return null;
+      }
+      aiAttempts = val;
+      aiAttemptsSet = true;
+      i++;
+    } else if (arg === '--budget' || arg === '-b') {
       const val = Number(args[i + 1]);
       if (!Number.isInteger(val) || val < 1) {
         stderr.write(`Error: --budget must be a positive integer\n`);
@@ -81,6 +141,8 @@ export function parseArgs(argv: string[], stderr: Writer = process.stderr): Pars
       i++; // skip next arg
     } else if (arg === '--sandbox') {
       sandbox = true;
+    } else if (arg === '--keep-sandbox') {
+      keepSandbox = true;
     } else if (arg === '--sandbox-image') {
       const img = args[i + 1];
       if (!img || img.startsWith('-')) {
@@ -97,25 +159,49 @@ export function parseArgs(argv: string[], stderr: Writer = process.stderr): Pars
     }
   }
 
+  if (!aiOn && (aiModelSet || aiAttemptsSet)) {
+    stderr.write(`Error: --ai-model and --ai-attempts only apply together with --ai\n`);
+    return null;
+  }
+
   if (!url) {
     return null;
   }
 
-  return { url, budget, sandbox, sandboxImage };
+  return {
+    url,
+    budget,
+    sandbox,
+    sandboxImage,
+    keepSandbox,
+    ...(aiOn ? { ai: { model: aiModel, attempts: aiAttempts } } : {}),
+  };
 }
 
 export function usage(stderr: Writer = process.stderr): void {
   stderr.write(
     'Usage: necromancer <github-url> [--budget N] [--sandbox] [--sandbox-image IMAGE]\n' +
+    '                   [--ai [--ai-model kiro|claude] [--ai-attempts N]]\n' +
     '\n' +
     '  github-url          HTTPS URL of a public GitHub repository\n' +
     '  --budget N          Maximum upgrade steps (default: 10)\n' +
     '  --sandbox           Run install, build, and test inside a Docker container\n' +
+    '  --keep-sandbox      Keep the cloned working copy (default: deleted after the report)\n' +
     `  --sandbox-image I   Docker image to use (default: ${DEFAULT_SANDBOX_IMAGE})\n` +
+    '  --ai                After the dependency stage, let a language model propose source edits for\n' +
+    '                      failures the dependencies cannot fix. Off by default. Requires --sandbox.\n' +
+    '                      Kept edits go to ai.patch; review them before use. Nothing is pushed.\n' +
+    '  --ai-model M        kiro or claude (default: kiro). Only with --ai.\n' +
+    `  --ai-attempts N     Model attempts, 1 to ${MAX_AI_ATTEMPTS} (default: ${DEFAULT_AI_ATTEMPTS}). Only with --ai.\n` +
     '\n' +
     'Output is written to ./out/<repo-slug>/\n',
   );
 }
+
+/** Message printed when --ai is requested without --sandbox. Nothing runs. */
+export const AI_NEEDS_SANDBOX_CLI_MESSAGE =
+  'Error: --ai requires --sandbox. The AI stage re-runs the repository build and tests after editing\n' +
+  'its source, and that must happen inside the Docker sandbox. Add --sandbox and try again.\n';
 
 /** Message printed when --sandbox is requested but Docker cannot be used. */
 export const DOCKER_MISSING_MESSAGE =
@@ -140,8 +226,13 @@ export async function runCli(argv: string[], deps: CliDeps = defaultCliDeps): Pr
     return 1;
   }
 
-  const { url, budget, sandbox, sandboxImage } = parsed;
+  const { url, budget, sandbox, sandboxImage, keepSandbox } = parsed;
 
+  // Fail closed: the AI stage never runs outside the sandbox. Nothing is cloned or run.
+  if (parsed.ai !== undefined && !sandbox) {
+    stderr.write(AI_NEEDS_SANDBOX_CLI_MESSAGE);
+    return 1;
+  }
   // Validate URL early
   if (!isValidGithubUrl(url)) {
     stderr.write(
@@ -183,36 +274,67 @@ export async function runCli(argv: string[], deps: CliDeps = defaultCliDeps): Pr
     return 1;
   }
 
-  stdout.write(`   Status: ${autopsy.status}\n`);
-  stdout.write(`\n⚗️  Rite (budget: ${budget} steps)...\n`);
-
-  let rite;
   try {
-    rite = await deps.runRite(autopsy, {
-      budget: { maxSteps: budget },
-      executor: sandbox ? deps.makeExecutor(sandboxImage) : undefined,
-    });
-  } catch (err) {
-    stderr.write(`Error during rite: ${String(err)}\n`);
-    return 1;
+    stdout.write(`   Status: ${autopsy.status}\n`);
+    stdout.write(`\n⚗️  Rite (budget: ${budget} steps)...\n`);
+
+    let rite;
+    try {
+      rite = await deps.runRite(autopsy, {
+        budget: { maxSteps: budget },
+        executor: sandbox ? deps.makeExecutor(sandboxImage) : undefined,
+      });
+    } catch (err) {
+      stderr.write(`Error during rite: ${String(err)}\n`);
+      return 1;
+    }
+
+    stdout.write(`   Status: ${rite.status} (${rite.stepsExecuted.length} step(s) executed)\n`);
+
+    // Optional second stage. Only with --ai (which requires --sandbox, checked above).
+    let ai: AiRepairResult | undefined;
+    if (parsed.ai !== undefined) {
+      stdout.write(`\n🤖 AI repair (${parsed.ai.model}, up to ${parsed.ai.attempts} attempt(s))...\n`);
+      try {
+        ai = await deps.runAiRepair({
+          sandbox,
+          repoRoot: autopsy.sandboxPath,
+          model: deps.makeModel(parsed.ai.model),
+          modelLabel: parsed.ai.model,
+          executor: deps.makeExecutor(sandboxImage),
+          rite,
+          maxAttempts: parsed.ai.attempts,
+        });
+      } catch (err) {
+        stderr.write(`Error during AI repair: ${String(err)}\n`);
+        return 1;
+      }
+      stdout.write(
+        ai.status === 'skipped'
+          ? `   Skipped: ${ai.skipReason ?? 'no reason recorded'}\n`
+          : `   Ran ${ai.attempts.length} attempt(s), ${ai.keptCount} kept\n`,
+      );
+    }
+
+    stdout.write(`\n📄 Writing report to ${outDir}...\n`);
+
+    let result;
+    try {
+      await deps.mkdir(outDir);
+      result = await deps.writeReport(autopsy, rite, outDir, ai);
+    } catch (err) {
+      stderr.write(`Error writing report: ${String(err)}\n`);
+      return 1;
+    }
+
+    // One-line summary
+    const ok = result.verdict === 'resurrected' || result.verdict === 'healthy';
+    const icon = ok ? '✅' : result.verdict === 'partial' ? '⚠️' : '❌';
+    const aiNote = result.aiAssisted === true ? ' (with AI-assisted edits: review ai.patch)' : '';
+    stdout.write(`\n${icon} [${result.verdict}]${aiNote} ${slug} — report at ${result.reportPath}\n`);
+
+    return ok ? 0 : 1;
+  } finally {
+    if (!keepSandbox) await deps.cleanup(autopsy.sandboxPath);
   }
-
-  stdout.write(`   Status: ${rite.status} (${rite.stepsExecuted.length} step(s) executed)\n`);
-  stdout.write(`\n📄 Writing report to ${outDir}...\n`);
-
-  let result;
-  try {
-    await deps.mkdir(outDir);
-    result = await deps.writeReport(autopsy, rite, outDir);
-  } catch (err) {
-    stderr.write(`Error writing report: ${String(err)}\n`);
-    return 1;
-  }
-
-  // One-line summary
-  const ok = result.verdict === 'resurrected' || result.verdict === 'healthy';
-  const icon = ok ? '✅' : result.verdict === 'partial' ? '⚠️' : '❌';
-  stdout.write(`\n${icon} [${result.verdict}] ${slug} — report at ${result.reportPath}\n`);
-
-  return ok ? 0 : 1;
 }

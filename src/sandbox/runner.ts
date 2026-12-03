@@ -19,6 +19,8 @@
  */
 
 import { execa } from 'execa';
+import { isValidPackageName } from '../rite/package-name.js';
+import { isValidSpec } from '../rite/tiers.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -29,7 +31,7 @@ export type SandboxPhase = 'install' | 'build' | 'test' | 'upgrade';
 
 /** Resource and security limits for the container. */
 export interface SandboxLimits {
-  /** Maximum memory the container may use, e.g. "512m". Default "512m". */
+  /** Maximum memory the container may use, e.g. "512m". Default "2g". */
   memory: string;
   /** CPU quota as a fractional core count. Default 1. */
   cpus: number;
@@ -51,11 +53,20 @@ export interface SandboxRunOptions {
   limits?: Partial<SandboxLimits>;
   /**
    * Full npm argv to run inside the container for the 'upgrade' phase.
-   * Required when phase === 'upgrade'. Must already include --ignore-scripts.
-   * Example: ['npm', 'install', 'lodash@4.17.21', '--save', '--legacy-peer-deps', '--ignore-scripts']
+   * Required when phase === 'upgrade'. Must be one of the forms accepted by validateUpgradeArgs:
+   *   ['npm', 'install', '<name>@<spec>', '--save'|'--save-dev', ['--legacy-peer-deps',] '--ignore-scripts']
+   *   ['npm', 'uninstall', '<name>', '--ignore-scripts']
    */
   upgradeArgs?: string[];
+  /**
+   * Package manager of the target repo. Only changes the command of the 'install'
+   * phase; no Docker flag depends on it. Default 'npm'.
+   */
+  packageManager?: SandboxPackageManager;
 }
+
+/** Package managers the sandbox install phase knows how to run. pnpm is deliberately absent. */
+export type SandboxPackageManager = 'npm' | 'yarn';
 
 /** Result returned by the runner after the container exits. */
 export interface SandboxRunResult {
@@ -79,11 +90,84 @@ export type DockerRunner = (argv: string[], timeoutMs: number) => Promise<Sandbo
 // ---------------------------------------------------------------------------
 
 const DEFAULT_LIMITS: SandboxLimits = {
-  memory: '512m',
+  memory: '2g',
   cpus: 1,
   pidsLimit: 256,
   timeoutMs: 120_000,
 };
+
+// ---------------------------------------------------------------------------
+// Yarn classic install script (fixed string, no interpolated input)
+// ---------------------------------------------------------------------------
+
+/**
+ * Install phase for yarn classic repos. /tmp is noexec, so yarn is installed there and run
+ * through `node` (node only reads the file). After a successful install, yarn is copied into
+ * the repo's node_modules and a launcher is written to node_modules/.bin/yarn, so the build and
+ * test containers (no network, fresh /tmp) can still resolve `yarn` from `npm run`.
+ * `rm -f` before the launcher write avoids writing through a symlink when the repo itself
+ * depends on the yarn package. Scripts are disabled on every yarn and npm call.
+ */
+const YARN_CLI = 'node /tmp/y/node_modules/yarn/bin/yarn.js';
+export const YARN_INSTALL_SCRIPT = [
+  'npm install --prefix /tmp/y --ignore-scripts --no-audit --no-fund yarn@1.22.22',
+  `(${YARN_CLI} install --ignore-scripts --frozen-lockfile || ${YARN_CLI} install --ignore-scripts || ${YARN_CLI} install --ignore-scripts --ignore-engines)`,
+  'mkdir -p node_modules/.bin',
+  'rm -rf node_modules/.yarn-cli',
+  'cp -R /tmp/y/node_modules/yarn node_modules/.yarn-cli',
+  'rm -f node_modules/.bin/yarn',
+  `printf '%s\\n' '#!/usr/bin/env node' 'require("/work/node_modules/.yarn-cli/bin/yarn.js");' > node_modules/.bin/yarn`,
+  'chmod 755 node_modules/.bin/yarn',
+].join(' && ');
+
+// ---------------------------------------------------------------------------
+// Upgrade argv validation (pure)
+// ---------------------------------------------------------------------------
+
+/**
+ * Check the argv of an 'upgrade' phase command. Accepted forms, and nothing else:
+ *
+ *   npm install <name>@<spec> --save|--save-dev [--legacy-peer-deps] --ignore-scripts
+ *   npm uninstall <name> --ignore-scripts
+ *
+ * `--legacy-peer-deps` is the existing version-upgrade form and stays accepted. <name> must pass
+ * the strict package-name check and <spec> the strict range/semver check. Returns an error
+ * string, or undefined when the argv is accepted.
+ */
+export function validateUpgradeArgs(args: readonly string[]): string | undefined {
+  if (args[0] !== 'npm') return `command must be npm, got ${JSON.stringify(args[0])}`;
+
+  if (args[1] === 'uninstall') {
+    const okForm =
+      (args.length === 4 && args[3] === '--ignore-scripts') ||
+      (args.length === 5 && args[3] === '--legacy-peer-deps' && args[4] === '--ignore-scripts');
+    if (!okForm) {
+      return 'uninstall must be: npm uninstall <name> [--legacy-peer-deps] --ignore-scripts';
+    }
+    return isValidPackageName(args[2]) ? undefined : `invalid package name ${JSON.stringify(args[2])}`;
+  }
+
+  if (args[1] === 'install') {
+    const target = args[2];
+    const flag = args[3];
+    const rest = args.slice(4);
+    const tailOk =
+      (rest.length === 1 && rest[0] === '--ignore-scripts') ||
+      (rest.length === 2 && rest[0] === '--legacy-peer-deps' && rest[1] === '--ignore-scripts');
+    if (typeof target !== 'string' || (flag !== '--save' && flag !== '--save-dev') || !tailOk) {
+      return 'install must be: npm install <name>@<spec> <--save|--save-dev> [--legacy-peer-deps] --ignore-scripts';
+    }
+    const at = target.lastIndexOf('@');
+    if (at <= 0) return `install target must be <name>@<spec>, got ${JSON.stringify(target)}`;
+    const name = target.slice(0, at);
+    const spec = target.slice(at + 1);
+    if (!isValidPackageName(name)) return `invalid package name ${JSON.stringify(name)}`;
+    if (!isValidSpec(spec)) return `invalid version spec ${JSON.stringify(spec)}`;
+    return undefined;
+  }
+
+  return `unsupported npm subcommand ${JSON.stringify(args[1])}`;
+}
 
 // ---------------------------------------------------------------------------
 // Argv builder (pure function – the testable core)
@@ -114,10 +198,19 @@ export function buildDockerArgv(options: SandboxRunOptions): string[] {
     if (!options.upgradeArgs.includes('--ignore-scripts')) {
       throw new Error(`upgradeArgs must contain --ignore-scripts`);
     }
+    // Positional check of the whole argv. Anything outside the accepted forms is refused.
+    const argError = validateUpgradeArgs(options.upgradeArgs);
+    if (argError !== undefined) {
+      throw new Error(`upgradeArgs refused: ${argError}`);
+    }
   }
 
   // Phase-specific command.
-  const phaseCommand = phaseToCommand(options.phase, options.upgradeArgs);
+  const phaseCommand = phaseToCommand(
+    options.phase,
+    options.upgradeArgs,
+    options.packageManager ?? 'npm',
+  );
 
   // Network: install and upgrade need the registry; build and test must be isolated.
   const networkFlag =
@@ -132,7 +225,12 @@ export function buildDockerArgv(options: SandboxRunOptions): string[] {
 
     // ---- Filesystem security ----
     '--read-only',
-    '--tmpfs=/tmp:rw,noexec,nosuid,size=256m',
+    // noexec while the container has network (install, upgrade). Build and test have no network,
+    // and coverage tools such as nyc re-exec node from /tmp, so exec is allowed there. The repo's
+    // own code already runs from the /work mount, so this adds no new ability, and nosuid stays.
+    options.phase === 'build' || options.phase === 'test'
+      ? '--tmpfs=/tmp:rw,exec,nosuid,size=256m'
+      : '--tmpfs=/tmp:rw,noexec,nosuid,size=256m',
 
     // ---- Capability / privilege hardening ----
     '--cap-drop=ALL',
@@ -180,15 +278,20 @@ export function buildDockerArgv(options: SandboxRunOptions): string[] {
  * test:    npm test (CI=true is set in the container environment)
  * upgrade: caller-supplied npm install argv (must include --ignore-scripts)
  */
-function phaseToCommand(phase: SandboxPhase, upgradeArgs?: string[]): string[] {
+function phaseToCommand(
+  phase: SandboxPhase,
+  upgradeArgs: string[] | undefined,
+  packageManager: SandboxPackageManager,
+): string[] {
   switch (phase) {
     case 'install':
+      if (packageManager === 'yarn') return ['sh', '-c', YARN_INSTALL_SCRIPT];
       // Old repos often have no lockfile, and `npm ci` refuses to run without one. The script is a
       // fixed string with no interpolated input; scripts stay disabled on both paths.
       return [
         'sh',
         '-c',
-        'if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts --no-audit --no-fund; fi',
+        'if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci --ignore-scripts || npm install --ignore-scripts --no-audit --no-fund || npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund; else npm install --ignore-scripts --no-audit --no-fund || npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund; fi',
       ];
     case 'build':
       return ['npm', 'run', 'build'];

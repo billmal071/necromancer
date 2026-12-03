@@ -380,11 +380,15 @@ describe('input validation: malicious inputs rejected', () => {
 
       await runRite(report, { budget: { maxSteps: 1 } });
 
-      // execa must NOT have been called with the malicious version
+      // The malicious 'latest' must never reach a command line. Tier 1 (a ^N range derived from the
+      // pinned version) is allowed because it never uses the untrusted value.
       const upgradeCalls = vi.mocked(execa).mock.calls.filter(
         ([cmd, args]) => cmd === 'npm' && Array.isArray(args) && args[0] === 'install',
       );
-      expect(upgradeCalls).toHaveLength(0);
+      for (const [, args] of upgradeCalls) {
+        for (const a of args as string[]) expect(a).toMatch(/^[@A-Za-z0-9._\/^~=-]+$/);
+        if (version !== '') expect((args as string[]).join(' ')).not.toContain(version);
+      }
     });
   }
 });
@@ -399,10 +403,10 @@ describe('property-based: upgrade docker argv security invariants', () => {
    * Matches the VALID_PACKAGE_NAME regex in runner.ts.
    */
   const validPackageNameArb = fc.oneof(
-    fc.stringMatching(/^[a-z][a-z0-9._-]{0,10}$/),
+    fc.stringMatching(/^[a-z]([a-z0-9._-]{0,9}[a-z0-9])?$/),
     fc.tuple(
-      fc.stringMatching(/^[a-z][a-z0-9._-]{0,10}$/),
-      fc.stringMatching(/^[a-z][a-z0-9._-]{0,10}$/),
+      fc.stringMatching(/^[a-z]([a-z0-9._-]{0,9}[a-z0-9])?$/),
+      fc.stringMatching(/^[a-z]([a-z0-9._-]{0,9}[a-z0-9])?$/),
     ).map(([scope, name]) => `@${scope}/${name}`),
   );
 

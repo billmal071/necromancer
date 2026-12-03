@@ -36,9 +36,18 @@ Licence: Apache-2.0.
 3. **Rite** (`src/rite/runner.ts` and `src/rite/planner.ts`): given the
    autopsy report, a pure planner function (`planUpgrades`) builds an ordered
    upgrade plan — advisory severity first, then semver distance — capped at a
-   configurable step budget (default 10). The runner applies each upgrade with
-   `npm install <pkg>@<version>`, re-runs install + build + test after each
-   step, and stops as soon as the build goes green or the budget runs out.
+   configurable step budget (default 10). Each package is upgraded in two
+   tiers. Tier 1 installs the highest version inside the pinned major
+   (`npm install <pkg>@^N.x`, or `~0.M.x` for 0.x versions). Tier 2, the exact
+   latest version, runs only if tier 1 did not improve the result or does not
+   exist. The runner re-runs install + build + test after each attempt. An
+   attempt is "improved" when everything is green or the number of green phases
+   rose; if a green phase turns red, `package.json` and the lockfiles are
+   restored from an in-memory snapshot (no git). Each tier attempt counts once
+   against the budget. The run stops as soon as the build goes green or the
+   budget runs out. The report shows the tier and result per attempt and a
+   version only when it was read back from `node_modules`. After a restore,
+   `node_modules` is not rebuilt until the next install.
    Locked packages are never modified. Output written to
    `<tmp>/rite-result.json`.
 
@@ -55,6 +64,78 @@ Licence: Apache-2.0.
    - `still-dead` — no progress, unsupported stack, or error
 
 Nothing is pushed or opened automatically. All output is local.
+
+6. **AI-assisted repair (optional, off by default)** (`src/ai/`): when
+   the failure is in the project's own source code, dependency upgrades cannot fix it. With
+   `--ai --sandbox`, a second stage asks a language model for a small source edit, applies it
+   only after strict validation, and lets the project's own build and tests judge it. See
+   "AI-assisted repair" below.
+
+---
+
+## AI-assisted repair
+
+```
+necromancer <github-url> --sandbox --ai [--ai-model kiro|claude] [--ai-attempts N]
+```
+
+- `--ai` is off by default and requires `--sandbox`. Without `--sandbox` the CLI prints an
+  error and exits 1 before cloning anything.
+- `--ai-model` selects the headless CLI: `kiro` runs `kiro-cli chat --no-interactive
+  --trust-tools= <prompt>`, `claude` runs `claude -p <prompt> --allowedTools "" --max-turns 1`.
+  Both are started without a shell, with the prompt as one argv element, from the OS temp
+  directory (not the repo), and with no tools trusted, so the model can only return text.
+  Other binaries are rejected.
+- `--ai-attempts N` (default 3, max 5).
+
+How it works:
+
+1. It runs only when the dependency stage ended not green, the install passes, and a build or
+   test failure remains.
+2. The prompt holds the failing output (redacted, at most 6 KB), what the dependency stage did,
+   and at most 3 source excerpts (at most 200 lines each, around the lines named in stack traces).
+   Excerpts never come from `node_modules`, `.git` or git-ignored paths. If the failing frame is in
+   ignored compiled output such as `build/program.js`, it tries the same-named file under `src/`
+   and shows the top of that file, because line numbers are not mapped. The prompt tells the model
+   that repo text and output are untrusted data.
+3. The model must answer with one JSON object `{"explanation", "edits": [{"path","find","replace"}]}`.
+   The validator (`src/ai/validate.ts`) rejects the whole answer, and nothing is applied, when: the
+   JSON is invalid or has extra keys; there are more than 5 edits; a path is absolute, contains `..`,
+   NUL or a backslash, is not normalised, leaves the repo, is a symlink, is not an existing regular
+   `.js .mjs .cjs .ts .jsx .tsx` file, is under `node_modules`, `.git` or `.github`, is
+   `package.json`, a lockfile, `.npmrc` or `.yarnrc`, or was not shown to the model in that attempt;
+   `find` is shorter than 8 characters or does not occur exactly once; the total `replace` size is over
+   4000 characters; `replace` contains `child_process`, `eval(`, `new Function`, `require("net")`
+   or `fetch(`; or `replace` adds `process.env` access. It also refuses test files and test-runner
+   config, so the judge cannot be edited.
+4. Valid edits are applied by our code. Build and test then run through the same sandbox executor.
+   An attempt is kept only if the number of green phases strictly rose or everything is green
+   (the same `classify` as the upgrade tiers); otherwise the files are restored byte for byte from an
+   in-memory snapshot and the restore is verified. The new failing output feeds the next attempt.
+   Model errors, timeouts and rejected answers count as failed attempts.
+5. `report.md` gets an `## AI-assisted repairs` section listing every attempt, its explanation, the
+   exact diff and the exit codes. It is labelled as written by a language model, not verified beyond
+   the build and test exit codes, and to be reviewed before use. The raw prompt is never stored.
+   Kept edits are written to `out/<slug>/ai.patch`. `patch.diff` excludes the AI-edited files so the
+   two are never mixed. When any AI edit was kept, the verdict line says
+   "resurrected with AI-assisted edits".
+
+Limits, stated plainly:
+
+- The validator's substring list is defence in depth and can be bypassed by building strings at run
+  time. The sandbox (no network at build and test, read-only root, dropped capabilities, non-root,
+  resource limits) is what contains the repo code, and a human must still read `ai.patch`.
+- A green result means only that the project's own build and tests exited 0. A model can make
+  tests pass without fixing the bug, for example by special-casing. The report cannot tell.
+- Failing output and source excerpts are sent to the model service you choose. Only public repos are
+  accepted, and redaction runs first, but it is the same redaction as for reports and is not a
+  guarantee.
+- Only the root `.gitignore` is read, with simple glob support (no nested files, no `[...]` classes).
+  Unsupported constructs make the matcher show less, not more, except `[...]` which matches literally.
+- If a restore cannot be verified, the run stops and the report says the state is uncertain.
+- Each attempt re-runs build and test only; the install runs once at the start of the stage.
+- The AI stage has been covered by unit tests with fakes. It has not yet been run against a real
+  repository with a real model in the sandbox.
 
 ---
 
@@ -84,6 +165,7 @@ This registers the `necromancer` binary (declared in `package.json` under
 
 ```
 necromancer <github-url> [--budget N] [--sandbox] [--sandbox-image IMAGE]
+            [--ai [--ai-model kiro|claude] [--ai-attempts N]]
 ```
 
 - `github-url` — HTTPS URL of a public GitHub repository
@@ -93,6 +175,10 @@ necromancer <github-url> [--budget N] [--sandbox] [--sandbox-image IMAGE]
   container instead of directly on the host (requires Docker)
 - `--sandbox-image IMAGE` — Docker image to use with `--sandbox`
   (default: `node:22-slim`)
+- `--ai` — optional second stage that lets a language model propose source edits; off by
+  default, requires `--sandbox` (see "AI-assisted repair")
+- `--ai-model kiro|claude` — which headless CLI to use (default: `kiro`)
+- `--ai-attempts N` — model attempts, 1 to 5 (default: 3)
 
 Output is written to `./out/<owner>--<repo>/`.
 
@@ -192,7 +278,14 @@ repo run inside a locked-down container built from the argv produced by
 - `--memory=512m`, `--cpus=1` (configurable)
 - Hard wall-clock timeout
 - Repo mounted read-write only at `/work`
-- Install command is `npm ci --ignore-scripts`
+- Install command is `npm ci --ignore-scripts` (npm repos). Yarn classic repos
+  (`yarn.lock`) are supported with `--sandbox` for `yarn install` only: the install
+  phase fetches yarn 1.22.22 into `/tmp/y` with `--ignore-scripts`, runs it through
+  `node` (because `/tmp` is `noexec`), always with `--ignore-scripts`, and leaves a
+  `node_modules/.bin/yarn` launcher plus `node_modules/.yarn-cli` so build/test
+  scripts that call `yarn` work offline. Every other yarn subcommand and pnpm are
+  refused. A `.yarnrc` `yarn-path` entry in the target repo can make yarn run a
+  repo-supplied script during install, inside the install container.
 
 The Docker argv builder is tested in `src/sandbox/runner.test.ts`.
 The pipeline wiring (Executor injection) is tested in
@@ -236,6 +329,7 @@ Each pipeline stage has its own spec directory with three files:
 | Autopsy | `.kiro/specs/autopsy/requirements.md` | `.kiro/specs/autopsy/design.md` | `.kiro/specs/autopsy/tasks.md` |
 | Rite | `.kiro/specs/rite/requirements.md` | `.kiro/specs/rite/design.md` | `.kiro/specs/rite/tasks.md` |
 | Report | `.kiro/specs/report/requirements.md` | `.kiro/specs/report/design.md` | `.kiro/specs/report/tasks.md` |
+| AI repair | `.kiro/specs/ai-repair/requirements.md` | `.kiro/specs/ai-repair/design.md` | `.kiro/specs/ai-repair/tasks.md` |
 
 ### Steering (`.kiro/steering/`)
 
@@ -309,6 +403,7 @@ Test files:
 | Sandbox runner | `src/sandbox/runner.test.ts` |
 | Sandbox wiring | `src/sandbox/pipeline.sandbox.test.ts` |
 | Web server | `src/server.test.ts` |
+| AI repair | `src/ai/*.test.ts` (model, excerpts, prompt, validator and its property test, diff, repair loop), `src/report/ai.render.test.ts`, `src/cli.ai.test.ts` |
 | Integration | `test/integration.test.ts` |
 
 Property-based tests use [fast-check](https://github.com/dubzzz/fast-check)

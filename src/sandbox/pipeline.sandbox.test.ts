@@ -22,6 +22,7 @@ import { join } from 'node:path';
 
 import { describe, it, expect, vi } from 'vitest';
 import type { SandboxRunResult } from './runner.js';
+import { YARN_INSTALL_SCRIPT } from './runner.js';
 import type { Executor } from '../autopsy/types.js';
 import { makeSandboxExecutor } from './executor.js';
 import { checkDockerAvailable } from './docker-check.js';
@@ -284,14 +285,58 @@ describe('phase inference in sandbox executor', () => {
     expect(result.stderr).toContain('"pnpm"');
   });
 
-  it('yarn install → refused (fail closed), no container started', async () => {
+  it('yarn install → install phase (yarn script, --network=bridge, flags unchanged)', async () => {
     const dockerRunner = fakeDockerRunner();
     const executor = makeSandboxExecutor('node:22-slim', dockerRunner);
     const result = await executor('yarn', ['install', '--frozen-lockfile'], '/tmp/repo', 90_000);
+    expect(dockerRunner).toHaveBeenCalledOnce();
+    expect(result.exitCode).toBe(0);
+    const [argv] = dockerRunner.mock.calls[0] as [string[], number];
+    expect(argv).toContain('--network=bridge');
+    expect(argv.slice(argv.indexOf('node:22-slim') + 1)).toEqual(['sh', '-c', YARN_INSTALL_SCRIPT]);
+    for (const flag of [
+      '--read-only',
+      '--cap-drop=ALL',
+      '--security-opt=no-new-privileges',
+      '--user=1001:1001',
+      '--volume=/tmp/repo:/work:rw',
+    ]) {
+      expect(argv).toContain(flag);
+    }
+    // Caller args are not forwarded into the container command.
+    expect(argv).not.toContain('--frozen-lockfile');
+  });
+
+  it('runInstall with pm yarn in sandbox mode sends yarn install through the executor', async () => {
+    const dockerRunner = fakeDockerRunner();
+    const executor = makeSandboxExecutor('node:22-slim', dockerRunner);
+    const result = await runInstall('/tmp/repo', 'yarn', executor);
+    expect(result.exitCode).toBe(0);
+    const [argv] = dockerRunner.mock.calls[0] as [string[], number];
+    expect(argv).toContain('--network=bridge');
+    expect(argv[argv.length - 1]).toBe(YARN_INSTALL_SCRIPT);
+  });
+
+  it('yarn with any subcommand other than install is refused, no container started', async () => {
+    const dockerRunner = fakeDockerRunner();
+    const executor = makeSandboxExecutor('node:22-slim', dockerRunner);
+    const refused: string[][] = [
+      ['add', 'left-pad'],
+      ['run', 'build'],
+      ['build'],
+      ['test'],
+      ['global', 'add', 'x'],
+      ['--version'],
+      ['--frozen-lockfile', 'install'],
+      [],
+    ];
+    for (const args of refused) {
+      const result = await executor('yarn', args, '/tmp/repo', 1000);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain('only supports npm');
+      expect(result.stderr).toContain('"yarn"');
+    }
     expect(dockerRunner).not.toHaveBeenCalled();
-    expect(result.exitCode).not.toBe(0);
-    expect(result.stderr).toContain('only supports npm');
-    expect(result.stderr).toContain('"yarn"');
   });
 
   it('any other command is refused rather than mapped to a phase', async () => {
@@ -334,7 +379,7 @@ describe('phase inference in sandbox executor', () => {
 // ---------------------------------------------------------------------------
 
 describe('sandbox install of a non-npm repository', () => {
-  for (const pm of ['pnpm', 'yarn'] as const) {
+  for (const pm of ['pnpm'] as const) {
     it(`runInstall(${pm}) through the sandbox executor fails with a clear message and starts no container`, async () => {
       const dockerRunner = fakeDockerRunner();
       const sandboxExecutor = makeSandboxExecutor('node:22-slim', dockerRunner);
@@ -347,4 +392,19 @@ describe('sandbox install of a non-npm repository', () => {
       expect(result.stderr).toContain(`"${pm}"`);
     });
   }
+});
+
+describe('sandbox install of a yarn repository', () => {
+  it('runInstall(yarn) runs one install container; other yarn subcommands are still refused', async () => {
+    const dockerRunner = fakeDockerRunner();
+    const sandboxExecutor = makeSandboxExecutor('node:22-slim', dockerRunner);
+
+    await runInstall('/tmp/my-repo', 'yarn', sandboxExecutor);
+    expect(dockerRunner).toHaveBeenCalledTimes(1);
+
+    const refused = await sandboxExecutor('yarn', ['add', 'evil'], '/tmp/my-repo', 1000);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toContain('Sandbox mode only supports');
+    expect(dockerRunner).toHaveBeenCalledTimes(1);
+  });
 });

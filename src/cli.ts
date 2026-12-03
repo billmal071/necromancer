@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
  * necromancer <github-url> [--budget N] [--sandbox] [--sandbox-image IMAGE]
+ *                          [--ai [--ai-model kiro|claude] [--ai-attempts N]]
  *
  * Runs the full pipeline (autopsy → rite → report) for a GitHub repository
  * and writes outputs to ./out/<repo-slug>/.

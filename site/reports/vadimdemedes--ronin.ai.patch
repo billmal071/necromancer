@@ -1,0 +1,11 @@
+--- a/build/program.js
++++ b/build/program.js
+@@ -36,7 +36,7 @@
+   function Program(options) {
+     _classCallCheck(this, Program);
+ 
+-    this.name = basename(process.argv[1]);
++    this.name = basename(process.argv[1] || "");
+     this.path = normalize(process.cwd());
+     this.delimiter = " ";
+     this.stdout = process.stdout;

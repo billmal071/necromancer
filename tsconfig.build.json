@@ -4,5 +4,5 @@
     "noEmit": false,
     "allowImportingTsExtensions": false
   },
-  "exclude": ["node_modules", "dist", "test", "src/**/*.test.ts"]
+  "exclude": ["node_modules", "dist", "test", "src/**/*.test.ts", "src/**/*.testutil.ts"]
 }

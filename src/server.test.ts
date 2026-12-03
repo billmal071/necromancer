@@ -85,6 +85,38 @@ async function removeFixture(name: string): Promise<void> {
   await rm(join(REPORTS_DIR, name), { force: true });
 }
 
+const VERDICT_TEXT: Record<string, string> = {
+  resurrected: '**Resurrected ✅**',
+  healthy: '**Already healthy ✅ (nothing needed repair)**',
+  partial: '**Partial — needs attention ⚠️**',
+  'still-dead': '**Still dead ❌**',
+};
+
+function reportFixture(repo: string, verdict: string): string {
+  return [
+    `# Resurrection Report: ${repo}`,
+    '',
+    '## What was dead',
+    '',
+    '| Phase   | Exit code |',
+    '|---------|-----------|',
+    '| install | ✅ 0 |',
+    '| build   | ✅ 0 |',
+    '| test    | ✅ 0 |',
+    '',
+    '**Dependency issues found:** 3',
+    '',
+    '## What changed',
+    '',
+    'No upgrade steps were executed.',
+    '',
+    '## Verdict',
+    '',
+    VERDICT_TEXT[verdict] ?? '',
+    '',
+  ].join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // GET /health
 // ---------------------------------------------------------------------------
@@ -122,7 +154,7 @@ describe('GET / — report listing', () => {
   const fixture = 'hello-world.md';
 
   beforeEach(async () => {
-    await writeFixture(fixture, '# Hello\n\nWorld');
+    await writeFixture(fixture, reportFixture('acme/hello-world', 'resurrected'));
   });
 
   afterEach(async () => {
@@ -135,9 +167,30 @@ describe('GET / — report listing', () => {
     expect(r.headers['content-type']).toMatch(/text\/html/);
   });
 
-  it('lists the fixture report', async () => {
+  it('shows a card with repo name and badge for the fixture report', async () => {
     const r = await httpGet(port, '/');
-    expect(r.body).toContain('hello-world.md');
+    expect(r.body).toContain('acme/hello-world');
+    expect(r.body).toContain('badge v-resurrected');
+  });
+
+  it('explains the site and that it never runs repositories', async () => {
+    const r = await httpGet(port, '/');
+    expect(r.body).toMatch(/never clones, installs or runs/);
+  });
+
+  it('uses no external resources or scripts', async () => {
+    const r = await httpGet(port, '/');
+    expect(r.body).not.toMatch(/<script|<img|<link|@import|https?:\/\/[^"' ]*\.(woff2?|css|js)/i);
+  });
+
+  it('does not list non-report markdown files', async () => {
+    await writeFixture('not-a-report.md', '# Just notes\n');
+    try {
+      const r = await httpGet(port, '/');
+      expect(r.body).not.toContain('not-a-report.md');
+    } finally {
+      await removeFixture('not-a-report.md');
+    }
   });
 
   it('links to /reports/<name>', async () => {
@@ -187,6 +240,56 @@ describe('GET /reports/<name> — report rendering', () => {
     const r = await httpGet(port, '/reports/my-report.md');
     expect(r.headers['x-content-type-options']).toBe('nosniff');
     expect(r.headers['referrer-policy']).toBe('no-referrer');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Index ordering (live server)
+// ---------------------------------------------------------------------------
+
+describe('GET / — ordering', () => {
+  const files: Array<[string, string, string]> = [
+    ['zz-ord-dead.md', 'zzord/a-dead', 'still-dead'],
+    ['zz-ord-partial.md', 'zzord/b-partial', 'partial'],
+    ['zz-ord-healthy.md', 'zzord/c-healthy', 'healthy'],
+    ['zz-ord-res.md', 'zzord/d-resurrected', 'resurrected'],
+  ];
+
+  beforeEach(async () => {
+    for (const [f, repo, v] of files) await writeFixture(f, reportFixture(repo, v));
+  });
+
+  afterEach(async () => {
+    for (const [f] of files) await removeFixture(f);
+  });
+
+  it('lists resurrected, healthy, partial, still-dead in that order', async () => {
+    const r = await httpGet(port, '/');
+    const pos = (s: string) => r.body.indexOf(s);
+    expect(pos('zzord/d-resurrected')).toBeGreaterThan(-1);
+    expect(pos('zzord/d-resurrected')).toBeLessThan(pos('zzord/c-healthy'));
+    expect(pos('zzord/c-healthy')).toBeLessThan(pos('zzord/b-partial'));
+    expect(pos('zzord/b-partial')).toBeLessThan(pos('zzord/a-dead'));
+  });
+});
+
+describe('GET /reports/<name> — summary card', () => {
+  const fixture = 'zz-card.md';
+
+  beforeEach(async () => {
+    await writeFixture(fixture, reportFixture('acme/card', 'partial'));
+  });
+
+  afterEach(async () => {
+    await removeFixture(fixture);
+  });
+
+  it('has a summary card, verdict badge and back link', async () => {
+    const r = await httpGet(port, '/reports/zz-card.md');
+    expect(r.status).toBe(200);
+    expect(r.body).toContain('class="summary"');
+    expect(r.body).toContain('badge v-partial');
+    expect(r.body).toContain('href="/"');
   });
 });
 

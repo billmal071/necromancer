@@ -13,6 +13,7 @@ import * as fc from 'fast-check';
 import {
   buildDockerArgv,
   runInSandbox,
+  YARN_INSTALL_SCRIPT,
   type SandboxRunOptions,
   type SandboxRunResult,
   type DockerRunner,
@@ -82,7 +83,7 @@ describe('buildDockerArgv', () => {
 
   it('applies default memory and cpu limits', () => {
     const argv = buildDockerArgv(makeOptions());
-    expect(argv).toContain('--memory=512m');
+    expect(argv).toContain('--memory=2g');
     expect(argv).toContain('--cpus=1');
   });
 
@@ -127,6 +128,8 @@ describe('buildDockerArgv', () => {
       expect(cmd.slice(0, 2)).toEqual(['sh', '-c']);
       expect(cmd).toHaveLength(3);
       expect(cmd[2]).toContain('npm ci --ignore-scripts');
+      // After an upgrade the lockfile can be out of sync, so npm ci must fall back to npm install.
+      expect(cmd[2]).toContain('npm ci --ignore-scripts || npm install --ignore-scripts');
       expect(cmd[2]).toContain('npm install --ignore-scripts');
       expect(cmd[2]).not.toMatch(/npm (ci|install)(?![^;]*--ignore-scripts)/);
     });
@@ -352,5 +355,135 @@ describe('property-based: security invariants', () => {
         expect(argv).toContain('--read-only');
       }),
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Yarn classic install phase
+// ---------------------------------------------------------------------------
+
+describe('yarn install phase', () => {
+  const IMAGE = 'node:22-slim';
+  const yarnArgv = () =>
+    buildDockerArgv(makeOptions({ phase: 'install', packageManager: 'yarn' }));
+  const npmArgv = () => buildDockerArgv(makeOptions({ phase: 'install' }));
+  const commandOf = (argv: string[]) => argv.slice(argv.indexOf(IMAGE) + 1);
+
+  it('runs the fixed yarn script via sh -c', () => {
+    expect(commandOf(yarnArgv())).toEqual(['sh', '-c', YARN_INSTALL_SCRIPT]);
+  });
+
+  it('keeps every Docker flag identical to the npm install phase (only the command differs)', () => {
+    const y = yarnArgv();
+    const n = npmArgv();
+    expect(y.slice(0, y.indexOf(IMAGE) + 1)).toEqual(n.slice(0, n.indexOf(IMAGE) + 1));
+  });
+
+  it('keeps the existing security flags and the bridge network for install', () => {
+    const argv = yarnArgv();
+    expect(argv).toContain('--network=bridge');
+    expect(argv).toContain('--read-only');
+    expect(argv).toContain('--tmpfs=/tmp:rw,noexec,nosuid,size=256m');
+    expect(argv).toContain('--cap-drop=ALL');
+    expect(argv).toContain('--security-opt=no-new-privileges');
+    expect(argv).toContain('--user=1001:1001');
+    expect(argv).toContain('--pids-limit=256');
+    expect(argv).toContain('--memory=2g');
+    expect(argv).toContain('--cpus=1');
+    expect(argv).toContain('--workdir=/work');
+    expect(argv.filter((a) => a.startsWith('--volume='))).toEqual([
+      '--volume=/tmp/necromancer-abc123:/work:rw',
+    ]);
+    expect(argv.some((a) => a.startsWith('--privileged'))).toBe(false);
+  });
+
+  it('installs the pinned yarn into /tmp/y with scripts disabled', () => {
+    expect(YARN_INSTALL_SCRIPT).toContain(
+      'npm install --prefix /tmp/y --ignore-scripts --no-audit --no-fund yarn@1.22.22',
+    );
+  });
+
+  it('runs yarn through node (the tmpfs is noexec) with --ignore-scripts on every call', () => {
+    const calls =
+      YARN_INSTALL_SCRIPT.match(/node \/tmp\/y\/node_modules\/yarn\/bin\/yarn\.js [^|)&]*/g) ?? [];
+    expect(calls).toHaveLength(3);
+    for (const c of calls) expect(c).toContain('--ignore-scripts');
+    expect(calls[0]).toContain('--frozen-lockfile');
+    expect(calls[1]).not.toContain('--frozen-lockfile');
+    expect(calls[2]).toContain('--ignore-engines');
+    // No bare `yarn install` that would need an executable on PATH.
+    expect(YARN_INSTALL_SCRIPT).not.toMatch(/(^|[ (&|])yarn install/);
+  });
+
+  it('chains the launcher after the yarn install with && so a failed install fails the phase', () => {
+    const idxInstall = YARN_INSTALL_SCRIPT.indexOf('--ignore-engines)');
+    const idxLauncher = YARN_INSTALL_SCRIPT.indexOf('rm -f node_modules/.bin/yarn');
+    expect(idxInstall).toBeGreaterThan(0);
+    expect(idxLauncher).toBeGreaterThan(idxInstall);
+    expect(YARN_INSTALL_SCRIPT.slice(idxInstall)).toMatch(/^--ignore-engines\) && /);
+  });
+
+  it('writes a launcher and a copy of yarn into the repo so build/test can call yarn', () => {
+    expect(YARN_INSTALL_SCRIPT).toContain('cp -R /tmp/y/node_modules/yarn node_modules/.yarn-cli');
+    expect(YARN_INSTALL_SCRIPT).toContain('#!/usr/bin/env node');
+    expect(YARN_INSTALL_SCRIPT).toContain('require("/work/node_modules/.yarn-cli/bin/yarn.js");');
+    expect(YARN_INSTALL_SCRIPT).toContain('chmod 755 node_modules/.bin/yarn');
+    // Never write through a symlink left by a repo that depends on the yarn package.
+    expect(YARN_INSTALL_SCRIPT.indexOf('rm -f node_modules/.bin/yarn')).toBeLessThan(
+      YARN_INSTALL_SCRIPT.indexOf('> node_modules/.bin/yarn'),
+    );
+  });
+
+  it('is a constant: no repo path or image is interpolated and no expansion syntax is used', () => {
+    const a = buildDockerArgv(
+      makeOptions({ phase: 'install', packageManager: 'yarn', repoPath: '/srv/a', image: 'node:18' }),
+    );
+    const b = buildDockerArgv(
+      makeOptions({
+        phase: 'install',
+        packageManager: 'yarn',
+        repoPath: '/srv/b-c_d',
+        image: 'node:20-alpine',
+      }),
+    );
+    expect(a[a.length - 1]).toBe(YARN_INSTALL_SCRIPT);
+    expect(b[b.length - 1]).toBe(YARN_INSTALL_SCRIPT);
+    expect(YARN_INSTALL_SCRIPT).not.toContain('/srv/');
+    expect(YARN_INSTALL_SCRIPT).not.toContain('$');
+    expect(YARN_INSTALL_SCRIPT).not.toContain('`');
+  });
+
+  it('packageManager yarn does not change build or test phases (still npm, still no network)', () => {
+    const build = buildDockerArgv(makeOptions({ phase: 'build', packageManager: 'yarn' }));
+    const test = buildDockerArgv(makeOptions({ phase: 'test', packageManager: 'yarn' }));
+    expect(commandOf(build)).toEqual(['npm', 'run', 'build']);
+    expect(commandOf(test)).toEqual(['npm', 'test']);
+    expect(build).toContain('--network=none');
+    expect(test).toContain('--network=none');
+  });
+
+  it('defaults to the npm install script', () => {
+    expect(commandOf(npmArgv())[2]).toContain('npm ci --ignore-scripts');
+    expect(commandOf(npmArgv())[2]).not.toContain('yarn');
+  });
+});
+
+describe('tmpfs exec policy', () => {
+  const base = { repoPath: '/tmp/necromancer-x', image: 'node:22' } as const;
+  it('install and upgrade keep /tmp noexec (they have network)', () => {
+    for (const phase of ['install', 'upgrade'] as const) {
+      const argv = buildDockerArgv({ ...base, phase, ...(phase === 'upgrade' ? { upgradeArgs: ['npm', 'install', 'a@1.0.0', '--save', '--ignore-scripts'] } : {}) });
+      expect(argv).toContain('--tmpfs=/tmp:rw,noexec,nosuid,size=256m');
+      expect(argv).toContain('--network=bridge');
+    }
+  });
+  it('build and test allow exec in /tmp, only with no network, nosuid kept', () => {
+    for (const phase of ['build', 'test'] as const) {
+      const argv = buildDockerArgv({ ...base, phase });
+      expect(argv).toContain('--tmpfs=/tmp:rw,exec,nosuid,size=256m');
+      expect(argv).toContain('--network=none');
+      expect(argv).toContain('--cap-drop=ALL');
+      expect(argv).toContain('--read-only');
+    }
   });
 });

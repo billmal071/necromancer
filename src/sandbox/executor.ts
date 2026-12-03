@@ -35,8 +35,16 @@ const SUPPORTED_COMMANDS: ReadonlySet<string> = new Set(['npm', 'tsc']);
  */
 function inferPhase(cmd: string, args: string[]): SandboxPhase {
   if (cmd === 'npm' && args[0] === 'ci') return 'install';
-  // Distinguish package upgrades (npm install <pkg> --save ...) from plain install
-  if (cmd === 'npm' && args[0] === 'install' && args.includes('--save')) return 'upgrade';
+  // Package changes (npm install <pkg> --save|--save-dev ..., npm uninstall <pkg> ...) are upgrades.
+  // buildDockerArgv then checks the whole argv positionally and refuses anything else.
+  if (cmd === 'npm' && args[0] === 'uninstall') return 'upgrade';
+  if (
+    cmd === 'npm' &&
+    args[0] === 'install' &&
+    (args.includes('--save') || args.includes('--save-dev'))
+  ) {
+    return 'upgrade';
+  }
   if (
     (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn') &&
     args.includes('install')
@@ -78,27 +86,43 @@ export function makeSandboxExecutor(
     // Fail closed: the sandbox only knows how to run npm (and tsc, which maps to the build
     // phase). Never run plain npm in place of pnpm or yarn; refuse with a clear error and
     // do not start a container.
-    if (!SUPPORTED_COMMANDS.has(cmd)) {
+    // The one exception is `yarn install` (yarn classic), which maps to the install phase.
+    // Every other yarn subcommand is refused so nothing else can run.
+    const isYarnInstall = cmd === 'yarn' && args[0] === 'install';
+    if (!SUPPORTED_COMMANDS.has(cmd) && !isYarnInstall) {
       return {
         command: [cmd, ...args].join(' '),
         exitCode: 1,
         stdout: '',
         stderr:
-          `Sandbox mode only supports npm repositories; refusing to run "${cmd}". ` +
+          `Sandbox mode only supports npm repositories (and "yarn install" for yarn classic); refusing to run "${cmd}". ` +
           'Run without --sandbox to use the host (which executes repo code on this machine), ' +
           'or use a repository that installs with npm.',
         durationMs: 0,
       };
     }
-    const phase = inferPhase(cmd, args);
-    const argv = buildDockerArgv({
-      repoPath: cwd,
-      image,
-      phase,
-      // For the upgrade phase, pass the actual command tokens so they run inside
-      // the container unchanged (validation already done in applyUpgrade).
-      upgradeArgs: phase === 'upgrade' ? [cmd, ...args] : undefined,
-    });
+    const phase = isYarnInstall ? 'install' : inferPhase(cmd, args);
+    let argv: string[];
+    try {
+      argv = buildDockerArgv({
+        repoPath: cwd,
+        image,
+        phase,
+        packageManager: isYarnInstall ? 'yarn' : 'npm',
+        // For the upgrade phase, pass the actual command tokens so they run inside
+        // the container unchanged. buildDockerArgv validates the whole argv.
+        upgradeArgs: phase === 'upgrade' ? [cmd, ...args] : undefined,
+      });
+    } catch (err: unknown) {
+      // Fail closed: an argv outside the accepted forms never reaches Docker.
+      return {
+        command: [cmd, ...args].join(' '),
+        exitCode: 1,
+        stdout: '',
+        stderr: `Sandbox refused to run this command: ${err instanceof Error ? err.message : String(err)}`,
+        durationMs: 0,
+      };
+    }
     const sandboxResult = await runner(argv, timeout);
 
     return {

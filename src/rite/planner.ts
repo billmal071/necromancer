@@ -1,9 +1,10 @@
 import type { AutopsyReport, DependencyIssue } from '../autopsy/types.js';
 import type { RiteBudget, UpgradeStep } from './types.js';
+import { planTiers } from './tiers.js';
 
 export const DEFAULT_BUDGET: RiteBudget = {
   maxSteps: 10,
-  stepTimeoutMs: 120_000,
+  stepTimeoutMs: 300_000,
 };
 
 /** Map advisory severity to a sort priority (lower = higher priority). */
@@ -47,6 +48,7 @@ function issueToStep(issue: DependencyIssue): UpgradeStep {
     fromVersion: issue.pinned,
     toVersion: issue.latest,
     reason,
+    tiers: planTiers(issue.pinned, issue.latest),
   };
   if (advisorySeverity !== undefined) {
     step.advisorySeverity = advisorySeverity;
@@ -60,28 +62,41 @@ function issueToStep(issue: DependencyIssue): UpgradeStep {
  * Guarantees:
  *  - No step touches a package in `lockedPackages`.
  *  - The returned array length never exceeds `budget.maxSteps`.
+ *  - Replacement steps (if any) come first, before any version bump.
+ *  - A version bump of a package that a replacement removes is dropped.
  *  - No side effects.
  */
 export function planUpgrades(
   report: AutopsyReport,
   lockedPackages: Set<string>,
   budget: RiteBudget,
+  replacements: readonly UpgradeStep[] = [],
 ): UpgradeStep[] {
   // Nothing to do when already green
   if (report.status === 'green') return [];
   // Can't help unsupported stacks
   if (report.status === 'unsupported') return [];
 
+  const replaceSteps = replacements.filter(
+    (s) =>
+      s.kind === 'replace' &&
+      s.replacement !== undefined &&
+      !lockedPackages.has(s.package) &&
+      !lockedPackages.has(s.replacement.newPackage),
+  );
+  const replacedNames = new Set(replaceSteps.map((s) => s.package));
+
   // Filter: skip locked, skip issues with no actionable upgrade
   const actionable = report.dependencyIssues.filter((issue) => {
     if (lockedPackages.has(issue.name)) return false;
+    if (replacedNames.has(issue.name)) return false;
     // Only act when there is a concrete newer version to target
     if (issue.latest === 'unknown' || issue.latest === issue.pinned) {
       // Still actionable if there's an advisory (may need a patch)
       return issue.advisory != null;
     }
     return true;
-  });
+  }).filter((issue) => planTiers(issue.pinned, issue.latest).length > 0);
 
   // Sort: advisory severity first, then by semver distance descending
   const sorted = [...actionable].sort((a, b) => {
@@ -92,6 +107,6 @@ export function planUpgrades(
     return semverDistance(b.pinned, b.latest) - semverDistance(a.pinned, a.latest);
   });
 
-  // Apply budget cap
-  return sorted.slice(0, budget.maxSteps).map(issueToStep);
+  // Replacements first, then version bumps; one cap over both.
+  return [...replaceSteps, ...sorted.map(issueToStep)].slice(0, budget.maxSteps);
 }

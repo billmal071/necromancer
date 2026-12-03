@@ -30,10 +30,11 @@ function makeDeps(overrides: Partial<CliDeps> & { dockerAvailable?: boolean; ver
   const deps = {
     checkDocker: vi.fn(async () => overrides.dockerAvailable ?? true),
     makeExecutor: vi.fn((_image: string) => fakeExecutor as never),
-    runAutopsy: vi.fn(async () => ({ status: 'build-failed' }) as never),
+    runAutopsy: vi.fn(async () => ({ status: 'build-failed', sandboxPath: '/tmp/necromancer-abc' }) as never),
     runRite: vi.fn(async () => ({ status: 'green', stepsExecuted: [] }) as never),
     writeReport: vi.fn(async () => ({ verdict: overrides.verdict ?? 'resurrected', reportPath: '/out/report.md' }) as never),
     mkdir: vi.fn(async () => undefined),
+    cleanup: vi.fn(async () => undefined),
     stdout,
     stderr,
   };
@@ -43,7 +44,7 @@ function makeDeps(overrides: Partial<CliDeps> & { dockerAvailable?: boolean; ver
 describe('parseArgs', () => {
   it('--sandbox is off by default and the image is the default image', () => {
     const parsed = parseArgs(argv(URL), sink());
-    expect(parsed).toEqual({ url: URL, budget: 10, sandbox: false, sandboxImage: DEFAULT_SANDBOX_IMAGE });
+    expect(parsed).toEqual({ url: URL, budget: 10, sandbox: false, sandboxImage: DEFAULT_SANDBOX_IMAGE, keepSandbox: false });
     expect(DEFAULT_SANDBOX_IMAGE).toBe('node:22-slim');
   });
 
@@ -62,7 +63,7 @@ describe('parseArgs', () => {
   it('--sandbox and --sandbox-image work together, in any order', () => {
     const a = parseArgs(argv(URL, '--sandbox', '--sandbox-image', 'node:20-alpine'), sink());
     const b = parseArgs(argv('--sandbox-image', 'node:20-alpine', '--sandbox', URL), sink());
-    expect(a).toEqual({ url: URL, budget: 10, sandbox: true, sandboxImage: 'node:20-alpine' });
+    expect(a).toEqual({ url: URL, budget: 10, sandbox: true, sandboxImage: 'node:20-alpine', keepSandbox: false });
     expect(b).toEqual(a);
   });
 
@@ -213,5 +214,44 @@ describe('runCli: other exit codes', () => {
 
     expect(code).toBe(1);
     expect(stderr.text()).toContain('Error during autopsy');
+  });
+});
+
+describe('sandbox clone cleanup', () => {
+  it('deletes the clone after a normal run', async () => {
+    const { deps, mocks } = makeDeps();
+    await runCli(argv(URL), deps);
+    expect(mocks.cleanup).toHaveBeenCalledWith('/tmp/necromancer-abc');
+  });
+
+  it('deletes the clone even when the rite throws', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.runRite.mockRejectedValueOnce(new Error('boom'));
+    expect(await runCli(argv(URL), deps)).toBe(1);
+    expect(mocks.cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it('--keep-sandbox keeps it', async () => {
+    const { deps, mocks } = makeDeps();
+    await runCli(argv(URL, '--keep-sandbox'), deps);
+    expect(mocks.cleanup).not.toHaveBeenCalled();
+  });
+
+  it('removeSandboxDir only deletes necromancer-* directories directly inside the temp dir', async () => {
+    const { mkdtemp, mkdir, access, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { removeSandboxDir } = await import('./cli-core.js');
+    const ok = await mkdtemp(join(tmpdir(), 'necromancer-'));
+    await removeSandboxDir(ok);
+    await expect(access(ok)).rejects.toThrow();
+    const other = await mkdtemp(join(tmpdir(), 'keepme-'));
+    await removeSandboxDir(other);
+    await expect(access(other)).resolves.toBeUndefined();
+    const nested = join(other, 'necromancer-x');
+    await mkdir(nested);
+    await removeSandboxDir(nested);
+    await expect(access(nested)).resolves.toBeUndefined();
+    await rm(other, { recursive: true, force: true });
   });
 });

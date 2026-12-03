@@ -13,4 +13,8 @@ export interface ReportResult {
   verdict: Verdict;
   /** Number of lines in the git diff (0 if empty or failed). */
   patchLines: number;
+  /** Absolute path to ai.patch. Present only when AI edits were kept. */
+  aiPatchPath?: string;
+  /** Present only when --ai was used: true when at least one AI edit was kept. */
+  aiAssisted?: boolean;
 }

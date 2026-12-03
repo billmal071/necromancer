@@ -60,6 +60,20 @@ describe('runInstall', () => {
     );
   });
 
+  it('uses yarn install on the host for yarn package manager (host path unchanged)', async () => {
+    const { execa } = await import('execa');
+    const mockExeca = vi.mocked(execa);
+
+    mockExeca.mockResolvedValueOnce({ exitCode: 0, stdout: '', stderr: '' } as never);
+
+    await runInstall('/some/sandbox', 'yarn');
+    expect(mockExeca).toHaveBeenCalledWith(
+      'yarn',
+      ['install', '--frozen-lockfile'],
+      expect.any(Object),
+    );
+  });
+
   it('records durationMs', async () => {
     const { execa } = await import('execa');
     const mockExeca = vi.mocked(execa);
