@@ -68,6 +68,7 @@ describe('parseReport', () => {
       tests: 'passing',
       upgradesTried: 0,
       repoAgeMonths: 151,
+      aiAssisted: false,
     });
   });
 
@@ -102,6 +103,7 @@ describe('parseReport', () => {
       tests: 'none',
       upgradesTried: 0,
       repoAgeMonths: null,
+      aiAssisted: false,
     });
   });
 
@@ -155,5 +157,17 @@ describe('sortCards', () => {
     const sorted = sortCards(input);
     expect(sorted.map((c) => c.name)).toEqual(['a.md', 'b.md']);
     expect(input[0]!.name).toBe('b.md');
+  });
+});
+
+describe('AI-assisted verdicts', () => {
+  const base = (verdict: string) => `# Resurrection Report: a/b\n\n## What was dead\n\n- **Repo:** x\n\n## Verdict\n\n${verdict}\n`;
+  it('flags a resurrected report that needed AI-assisted edits', () => {
+    const s = parseReport(base('**Resurrected ✅** (resurrected with AI-assisted edits: not a dependency-only result.)'));
+    expect(s.verdict).toBe('resurrected');
+    expect(s.aiAssisted).toBe(true);
+  });
+  it('does not flag a dependency-only resurrection', () => {
+    expect(parseReport(base('**Resurrected ✅**')).aiAssisted).toBe(false);
   });
 });

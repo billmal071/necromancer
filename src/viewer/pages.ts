@@ -82,9 +82,10 @@ const BADGE_LABEL: Record<ViewerVerdict, string> = {
   'still-dead': 'Still dead',
 };
 
-export function badge(verdict: ViewerVerdict | null): string {
+export function badge(verdict: ViewerVerdict | null, aiAssisted = false): string {
   if (verdict === null) return '<span class="badge v-unknown">Unknown</span>';
-  return `<span class="badge v-${verdict}">${BADGE_LABEL[verdict]}</span>`;
+  const label = aiAssisted && verdict === 'resurrected' ? 'Resurrected (AI-assisted)' : BADGE_LABEL[verdict];
+  return `<span class="badge v-${verdict}">${label}</span>`;
 }
 
 export function renderIndexPage(cards: readonly ReportCard[]): string {
@@ -99,7 +100,7 @@ export function renderIndexPage(cards: readonly ReportCard[]): string {
             const repo = c.summary.repo ?? c.name;
             return (
               `<li><a class="card" href="/reports/${esc(c.name)}">` +
-              `${badge(c.summary.verdict)}` +
+              `${badge(c.summary.verdict, c.summary.aiAssisted === true)}` +
               `<h2>${esc(repo)}</h2>` +
               `<p>${esc(summaryLine(c.summary))}</p>` +
               `</a></li>`
@@ -125,7 +126,7 @@ function summaryCard(s: ReportSummary): string {
   const age = s.repoAgeMonths === null ? 'unknown' : `about ${s.repoAgeMonths} months`;
   return (
     `<section class="summary" aria-label="Report summary">\n` +
-    `${badge(s.verdict)}\n` +
+    `${badge(s.verdict, s.aiAssisted === true)}\n` +
     `<h2>${esc(s.repo ?? 'Report')}</h2>\n` +
     `<p>${esc(summaryLine(s))}</p>\n` +
     `<dl>` +

@@ -15,6 +15,8 @@ export interface ReportSummary {
   tests: TestStatus;
   upgradesTried: number;
   repoAgeMonths: number | null;
+  /** True when the verdict section says AI-assisted edits were needed. */
+  aiAssisted?: boolean;
 }
 
 export interface ReportCard {
@@ -53,7 +55,9 @@ export function parseReport(md: string): ReportSummary {
 
   const dead = section(text, 'What was dead');
   const changed = section(text, 'What changed');
-  const verdict = parseVerdict(section(text, 'Verdict'));
+  const verdictText = section(text, 'Verdict');
+  const verdict = parseVerdict(verdictText);
+  const aiAssisted = verdict === 'resurrected' && /ai-assisted/i.test(verdictText);
 
   const issues = dead.match(/\*\*Dependency issues found:\*\*\s*(\d+)/);
   const age = dead.match(/\*\*Repo age:\*\*\s*~?(\d+)/);
@@ -71,6 +75,7 @@ export function parseReport(md: string): ReportSummary {
     tests,
     upgradesTried,
     repoAgeMonths: age ? Number(age[1]) : null,
+    aiAssisted,
   };
 }
 
