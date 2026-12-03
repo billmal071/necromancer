@@ -1,7 +1,7 @@
 # Resurrection Report: vadimdemedes/ronin
 
-Generated from autopsy taken at: 2026-12-03T11:12:36.181Z
-Rite duration: 87.8 s
+Generated from autopsy taken at: 2026-12-03T11:18:28.352Z
+Rite duration: 255.8 s
 
 ## What was dead
 
@@ -19,24 +19,19 @@ Rite duration: 87.8 s
 
 **First failing output:**
 ```
+…rocess.processImmediate (node:internal/timers:484:21)
 
-> ronin@0.3.11 test
-> ./node_modules/.bin/mocha
+  6) Ronin Middleware should execute middleware:
+     TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
+      at basename (node:path:1490:5)
+      at new Program (build/program.js:39:17)
+      at createProgram (index.js:5:9)
+      at createProgram (test/ronin.test.js:215:9)
+      at Context.<anonymous> (test/ronin.test.js:195:18)
+      at process.processImmediate (node:internal/timers:484:21)
 
 
 
-  Ronin
-    Setup
-      ✓ should setup application with no arguments
-      ✓ should setup application with root path
-      ✓ should setup application with arguments
-      ✓ should setup application with arguments using .set()
-    Commands
-      ✓ should show root help
-      1) should show help for individual command
-      2) should execute command with no arguments
-      3) should execute command with an option and argument
-      4) sh…
 ```
 
 **Dependency issues found:** 21
@@ -55,24 +50,19 @@ Rite duration: 87.8 s
 | test    | ❌ 6 |
 
 ```
+…rocess.processImmediate (node:internal/timers:484:21)
 
-> ronin@0.3.11 test
-> ./node_modules/.bin/mocha
+  6) Ronin Middleware should execute middleware:
+     TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
+      at basename (node:path:1490:5)
+      at new Program (build/program.js:39:17)
+      at createProgram (index.js:5:9)
+      at createProgram (test/ronin.test.js:215:9)
+      at Context.<anonymous> (test/ronin.test.js:195:18)
+      at process.processImmediate (node:internal/timers:484:21)
 
 
 
-  Ronin
-    Setup
-      ✓ should setup application with no arguments
-      ✓ should setup application with root path
-      ✓ should setup application with arguments
-      ✓ should setup application with arguments using .set()
-    Commands
-      ✓ should show root help
-      1) should show help for individual command
-      2) should execute command with no arguments
-      3) should execute command with an option and argument
-      4) sh…
 ```
 
 ### fsevents: <=1.2.10 → ^1.x not installed (tier 1, reverted, still <=1.2.10)
@@ -90,7 +80,7 @@ npm error code EBADPLATFORM
 npm error notsup Unsupported platform for fsevents@1.2.13: wanted {"os":"darwin"} (current: {"os":"linux"})
 npm error notsup Valid os:  darwin
 npm error notsup Actual os: linux
-npm error A complete log of this run can be found in: /tmp/.npm/_logs/2026-12-03T11_14_04_588Z-debug-0.log
+npm error A complete log of this run can be found in: /tmp/.npm/_logs/2026-12-03T11_20_05_060Z-debug-0.log
 ```
 
 ### growl: <1.10.0 → ^1.x (tier 1, installed 1.10.5)
@@ -105,24 +95,19 @@ npm error A complete log of this run can be found in: /tmp/.npm/_logs/2026-12-03
 | test    | ❌ 6 |
 
 ```
+…rocess.processImmediate (node:internal/timers:484:21)
 
-> ronin@0.3.11 test
-> ./node_modules/.bin/mocha
+  6) Ronin Middleware should execute middleware:
+     TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
+      at basename (node:path:1490:5)
+      at new Program (build/program.js:39:17)
+      at createProgram (index.js:5:9)
+      at createProgram (test/ronin.test.js:215:9)
+      at Context.<anonymous> (test/ronin.test.js:195:18)
+      at process.processImmediate (node:internal/timers:484:21)
 
 
 
-  Ronin
-    Setup
-      ✓ should setup application with no arguments
-      ✓ should setup application with root path
-      ✓ should setup application with arguments
-      ✓ should setup application with arguments using .set()
-    Commands
-      ✓ should show root help
-      1) should show help for individual command
-      2) should execute command with no arguments
-      3) should execute command with an option and argument
-      4) sh…
 ```
 
 ### lodash: <=4.17.20 → ^4.x (tier 1, installed 4.18.1)
@@ -137,24 +122,19 @@ npm error A complete log of this run can be found in: /tmp/.npm/_logs/2026-12-03
 | test    | ❌ 6 |
 
 ```
+…rocess.processImmediate (node:internal/timers:484:21)
 
-> ronin@0.3.11 test
-> ./node_modules/.bin/mocha
+  6) Ronin Middleware should execute middleware:
+     TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
+      at basename (node:path:1490:5)
+      at new Program (build/program.js:39:17)
+      at createProgram (index.js:5:9)
+      at createProgram (test/ronin.test.js:215:9)
+      at Context.<anonymous> (test/ronin.test.js:195:18)
+      at process.processImmediate (node:internal/timers:484:21)
 
 
 
-  Ronin
-    Setup
-      ✓ should setup application with no arguments
-      ✓ should setup application with root path
-      ✓ should setup application with arguments
-      ✓ should setup application with arguments using .set()
-    Commands
-      ✓ should show root help
-      1) should show help for individual command
-      2) should execute command with no arguments
-      3) should execute command with an option and argument
-      4) sh…
 ```
 
 ## AI-assisted repairs
@@ -171,7 +151,7 @@ npm error A complete log of this run can be found in: /tmp/.npm/_logs/2026-12-03
 ### Attempt 1: kept
 
 **Outcome:** edits kept (more phases exit 0 than before)
-**Model's explanation (unverified):** Program's constructor calls basename(process.argv[1]), which throws when process.argv[1] is undefined. Earlier tests set process.argv to a short array, so the constructor now throws. Fall back to an empty string when argv[1] is missing.
+**Model's explanation (unverified):** The Program constructor calls basename(process.argv[1]), which throws when argv[1] is undefined. This happens because an earlier test leaves process.argv with fewer entries. The fix is to fall back to an empty string when argv[1] is missing, so the constructor no longer throws.
 **Exit codes after the edits:** install ✅ 0, build ✅ 0, test ✅ 0
 
 ```diff

@@ -66,7 +66,7 @@ export function parseReport(md: string): ReportSummary {
   const testRow = dead.match(/^\|\s*test\s*\|[^\d\n]*(\d+)/m);
   if (testRow) tests = Number(testRow[1]) === 0 ? 'passing' : 'failing';
 
-  const upgradesTried = (changed.match(/^###\s+.+:\s+.+\s→\s.+$/gm) ?? []).length;
+  const upgradesTried = (changed.match(/^###\s+(?:.+:\s+.+\s→\s.+|replac(?:ed|ing)\s.+)$/gm) ?? []).length;
 
   return {
     repo,

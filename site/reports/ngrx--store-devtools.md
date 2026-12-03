@@ -1,7 +1,7 @@
 # Resurrection Report: ngrx/store-devtools
 
-Generated from autopsy taken at: 2026-12-03T09:46:44.446Z
-Rite duration: 71.1 s
+Generated from autopsy taken at: 2026-12-03T11:18:28.352Z
+Rite duration: 192.0 s
 
 ## What was dead
 
@@ -19,10 +19,15 @@ Rite duration: 71.1 s
 
 **First failing output:**
 ```
-(node:38) [DEP0128] DeprecationWarning: Invalid 'main' field in '/work/package.json' of './bundles/store-devtools.umd.js'. Please either fix that or report it to the module author
-(Use `node --trace-deprecation ...` to show where the warning was created)
-(node:38) [DEP0060] DeprecationWarning: The `util._extend` API is deprecated. Please use Object.assign() instead.
-Warning: '@angular/core' is imported by release/src/instrument.js, but could not be resolved – treating it as an external dependenc…
+… extract_declarations_from_unreachable_code (/work/node_modules/uglifyjs/lib/compress.js:620:20)
+    at /work/node_modules/uglifyjs/lib/compress.js:456:21
+    at Array.reduce (<anonymous>)
+    at eliminate_dead_code (/work/node_modules/uglifyjs/lib/compress.js:454:37)
+    at tighten_body (/work/node_modules/uglifyjs/lib/compress.js:209:30)
+    at /work/node_modules/uglifyjs/lib/compress.js:1013:21
+    at AST_Function.optimize (/work/node_modules/uglifyjs/lib/compress.js:114:23)
+
+Node.js v22.23.5
 ```
 
 **Dependency issues found:** 28

@@ -6,6 +6,15 @@ import type { AiAttemptRecord, AiRepairResult, PhaseExitCodes } from '../ai/type
 
 const MAX_SNIPPET = 500;
 
+/**
+ * Keep the END of long process output. Errors and stack traces come last; the start is usually
+ * deprecation warnings. Prepends "…" when anything was cut.
+ */
+function truncateTail(s: string, maxLen = MAX_SNIPPET): string {
+  if (s.length <= maxLen) return s;
+  return '…' + s.slice(s.length - maxLen);
+}
+
 /** Truncate a string to at most maxLen chars, appending "…" if truncated. */
 function truncate(s: string, maxLen = MAX_SNIPPET): string {
   if (s.length <= maxLen) return s;
@@ -183,7 +192,7 @@ function formatStep(outcome: StepOutcome): string {
   // Show first failing snippet
   const failing = [install, build, test].find((r) => r !== undefined && r.exitCode !== 0);
   if (failing !== undefined && (failing.stderr || failing.stdout)) {
-    const snippet = redactOutput(truncate(failing.stderr || failing.stdout));
+    const snippet = redactOutput(truncateTail(failing.stderr || failing.stdout));
     if (snippet) {
       lines.push('');
       lines.push('```');
@@ -320,7 +329,7 @@ export function buildReport(autopsy: AutopsyReport, rite: RiteResult, ai?: AiRep
     (r) => r !== undefined && r.exitCode !== 0,
   );
   if (firstFailing !== undefined) {
-    const snippet = redactOutput(truncate(firstFailing.stderr || firstFailing.stdout));
+    const snippet = redactOutput(truncateTail(firstFailing.stderr || firstFailing.stdout));
     if (snippet) {
       lines.push('**First failing output:**');
       lines.push('```');

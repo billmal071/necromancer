@@ -171,3 +171,10 @@ describe('AI-assisted verdicts', () => {
     expect(parseReport(base('**Resurrected ✅**')).aiAssisted).toBe(false);
   });
 });
+
+describe('upgradesTried counts replace steps too', () => {
+  it('counts a replaced-package step', () => {
+    const md = '# Resurrection Report: a/b\n\n## What was dead\n\n- **Repo:** x\n\n## What changed\n\n### replaced uglifyjs with uglify-js@2.8.29 (tier 1)\n\ntext\n\n### lodash: 3.0.0 → 3.10.1 (tier 1, installed 3.10.1)\n\n## Verdict\n\n**Resurrected ✅**\n';
+    expect(parseReport(md).upgradesTried).toBe(2);
+  });
+});
