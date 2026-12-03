@@ -28,6 +28,9 @@ RUN npm ci --omit=dev --ignore-scripts
 # Copy compiled output from build stage
 COPY --from=build /app/dist ./dist
 
+# The viewer reads pre-generated reports from ./site/reports (read-only data, no repo code)
+COPY site ./site
+
 # Drop to non-root
 USER necromancer
 
